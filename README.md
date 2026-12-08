@@ -1,27 +1,41 @@
-# ClaudeMeter
+# MacBook Desktop Widget
 
-A small macOS desktop widget that shows your **Claude plan usage** and **Claude Code session status** at a glance.
+Desktop widgets for macOS that sit right alongside the system widgets (Clock, Weather, Calendar…), with the same card style, grid and layer:
 
-- **Usage rings**: 5-hour session limit, weekly limit (all models), and any per-model weekly limits your plan has, with time until each resets. Rings turn orange at 70% and red at 90%.
-- **Sessions**: every running Claude Code session (terminal or Claude desktop app), with a pulsing green dot while it is working and how long others have been idle.
-- **Sits on the desktop like a widget**: a medium-widget-sized card on the same layer as the macOS desktop widgets, above the wallpaper and below your app windows, on every Space. Drag it anywhere and it snaps to the widget grid. On first launch it places itself under the Weather widget if you have one.
-- A menu bar item (`✳︎ 12%`) with a detailed panel, if your menu bar has room.
+| Widget | What it shows |
+|---|---|
+| **Claude** | Your Claude plan usage (5-hour session limit, weekly limit, per-model weekly limits) as rings with time until reset, and every running Claude Code session with a pulsing dot while it is working |
+| **Recent PowerPoint** | Your 7 most recently opened presentations with folder and time; double-click (or ↑/↓ then Return) to open one |
 
-> Unofficial community tool. Not affiliated with or endorsed by Anthropic.
+- Cards live on the desktop-widget layer: above the wallpaper, below app windows, on every Space.
+- Drag a card anywhere and it snaps to the macOS widget grid; positions are remembered.
+- Rings turn orange at 70% and red at 90%.
+- A menu bar item (`✳︎ 12%`) gives a detailed Claude panel and show/hide switches for each widget.
+
+> Unofficial community tool. Not affiliated with or endorsed by Anthropic, Apple or Microsoft.
 
 ## Download
 
-1. Download **ClaudeMeter.zip** from the [latest release](https://github.com/nbb2026/ClaudeMeter/releases/latest) and unzip it.
-2. Move **ClaudeMeter.app** to your Applications folder.
-3. Open it. The app is not notarized by Apple, so the first time macOS will block it:
-   - Open **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to ClaudeMeter, or
-   - run once in Terminal: `xattr -dr com.apple.quarantine /Applications/ClaudeMeter.app`
+1. Download **MacBookDesktopWidget.zip** from the [latest release](https://github.com/nbb2026/MacBook-Desktop-Widget/releases/latest) and unzip it.
+2. Move **MacBook Desktop Widget.app** to your Applications folder.
+3. Open it. The app is not notarized by Apple, so the first time macOS blocks it:
+   - open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**, or
+   - run once in Terminal: `xattr -dr com.apple.quarantine "/Applications/MacBook Desktop Widget.app"`
+4. Allow access to your **Desktop, Documents and Downloads** folders when asked; the Recent PowerPoint widget needs it to see your presentations.
 
 Universal app (Apple Silicon and Intel), macOS 14 Sonoma or later.
 
-To start it at login: **System Settings → General → Login Items → +** and pick ClaudeMeter.
+To start it at login: **System Settings → General → Login Items → +** and pick MacBook Desktop Widget.
 
-## Requirements
+## Using it
+
+- **Move**: drag a card; it snaps to the widget grid.
+- **Recent PowerPoint**: click to select, double-click to open; after a click, ↑/↓ move the selection, Return opens, Esc clears. Right-click a row for Open / Show in Finder.
+- **Right-click a card**: refresh, move back to its default spot, hide the widget, quit.
+- **Show a hidden widget**: menu bar item → widgets button, or simply open the app again.
+- Like system widgets, the cards are behind app windows; click the wallpaper to show the desktop.
+
+## Claude widget: requirements and how it works
 
 Usage numbers need the **Claude Code command-line tool, logged in with your Claude subscription** (Pro or Max):
 
@@ -30,9 +44,7 @@ curl -fsSL https://claude.ai/install.sh | bash
 claude          # then type /login and sign in
 ```
 
-The Claude desktop app keeps its login to itself, so the CLI login is needed even if you mostly use the desktop app. Without it the session list still works, and the card explains what is missing.
-
-## How it works
+The Claude desktop app keeps its login to itself, so the CLI login is needed even if you mostly use the desktop app. Without it the session list still works and the card says what is missing.
 
 | What | Where it comes from |
 |---|---|
@@ -40,32 +52,40 @@ The Claude desktop app keeps its login to itself, so the CLI login is needed eve
 | Usage | `https://api.anthropic.com/api/oauth/usage`, the same source as Claude Code's `/usage`, refreshed every 2 minutes |
 | Login | Claude Code's own login in your login Keychain (`Claude Code-credentials` → `claudeAiOauth.accessToken`), read fresh on each refresh and never stored |
 
-**Privacy:** the token is only ever sent to `api.anthropic.com`. ClaudeMeter reads nothing else from that Keychain item (it can also hold MCP connector tokens, which are ignored). No analytics, no other network calls.
+**Privacy:** the token is only ever sent to `api.anthropic.com`. Nothing else is read from that Keychain item (it can also hold MCP connector tokens, which are ignored). No analytics.
 
-**Login renewal:** access tokens expire after a few hours. When that happens ClaudeMeter asks the official `claude` CLI to renew its own login (first `claude auth status`, then if needed a one-word Haiku request via `claude -p`), at most once every 30 minutes. ClaudeMeter never handles the refresh token itself.
+**Login renewal:** access tokens expire after a few hours. The app then asks the official `claude` CLI to renew its own login (first `claude auth status`, then if needed a one-word Haiku request via `claude -p`), at most once every 30 minutes. The app never handles the refresh token itself.
 
 The usage endpoint is not a documented public API and may change.
 
-Troubleshooting details are written to `~/Library/Logs/ClaudeMeter.log` (status codes and messages only, never tokens).
+## Recent PowerPoint widget: how it works
+
+It asks Spotlight (`mdfind`) for presentations by their "last opened" date (`kMDItemLastUsedDate`) every 20 seconds, so it matches what you open from Finder or PowerPoint. Files inside other apps' private containers (for example attachments saved inside a chat app) are not indexed by Spotlight and do not appear. Nothing leaves your Mac.
+
+## Troubleshooting
+
+Details are written to `~/Library/Logs/MacBookDesktopWidget.log` (status codes and messages only, never tokens).
+
+- *Recent PowerPoint is empty*: allow the folder access in **System Settings → Privacy & Security → Files and Folders**.
+- *"No Claude login in Keychain"*: install the Claude Code CLI and run `/login` (see above).
 
 ## Build from source
 
 Only the Xcode Command Line Tools are needed (`xcode-select --install`):
 
 ```bash
-git clone https://github.com/nbb2026/ClaudeMeter.git
-cd ClaudeMeter
+git clone https://github.com/nbb2026/MacBook-Desktop-Widget.git
+cd MacBook-Desktop-Widget
 ./build.sh          # builds and installs to ~/Applications
-./build.sh --zip    # builds build/ClaudeMeter.zip for a release
+./build.sh --zip    # builds build/MacBookDesktopWidget.zip for a release
 ```
 
-It is a single Swift file, `ClaudeMeter.swift`.
-
-## Usage tips
-
-- **Move**: drag the card; it snaps to the desktop widget grid.
-- **Right-click** the card: Refresh usage, Move under Weather, Quit.
-- Like system widgets, it is hidden behind app windows; click the wallpaper to show the desktop.
+| File | Contents |
+|---|---|
+| `Sources/App.swift` | App entry point and menu bar item |
+| `Sources/Widgets.swift` | Shared widget window, drag / click / keyboard handling, placement and grid snapping |
+| `Sources/Claude.swift` | Claude usage and session data, Claude card and menu bar panel |
+| `Sources/PowerPoint.swift` | Recent presentations data and card |
 
 ## License
 

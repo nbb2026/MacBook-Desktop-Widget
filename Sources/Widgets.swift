@@ -1,0 +1,233 @@
+// Shared desktop-widget plumbing: the borderless window on the desktop-widget layer, click / drag / keyboard
+// handling, placement next to the system widgets, snapping to the 180pt widget grid, and show/hide per widget.
+
+import SwiftUI
+import AppKit
+
+enum WidgetKind: String, CaseIterable, Identifiable {
+    case claude, powerpoint
+    var id: String { rawValue }
+    var title: String { self == .claude ? "Claude usage" : "Recent PowerPoint" }
+    // Window size = card + 8pt inset on each side, like the system widgets' grid cells.
+    var size: NSSize { self == .claude ? NSSize(width: 360, height: 180) : NSSize(width: 360, height: 360) }
+}
+
+// White card like Calendar / Reminders; dark grey in Dark Mode.
+struct CardBackground: View {
+    @Environment(\.colorScheme) var scheme
+    var body: some View { scheme == .dark ? Color(white: 0.13) : Color.white }
+}
+
+final class WidgetWindow: NSWindow {
+    var kind: WidgetKind = .claude
+    override var canBecomeKey: Bool { true }   // right-click menus and keyboard focus
+}
+
+// Left-drag (more than 4pt) moves the widget, then it snaps to the grid. For the PowerPoint widget a click
+// selects a row, a double-click opens it, and ↑/↓ / Return / Esc work once it has been clicked.
+// Right-click goes to SwiftUI for the context menus.
+final class WidgetHostingView: NSHostingView<AnyView> {
+    var kind: WidgetKind = .claude
+
+    override var mouseDownCanMoveWindow: Bool { true }
+    override var acceptsFirstResponder: Bool { kind == .powerpoint }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let win = window else { return }
+        if kind == .powerpoint {
+            NSApp.activate(ignoringOtherApps: true)
+            win.makeKey()
+            win.makeFirstResponder(self)
+        }
+        let start = NSEvent.mouseLocation
+        while let next = win.nextEvent(matching: [.leftMouseUp, .leftMouseDragged]) {
+            if next.type == .leftMouseUp {
+                guard kind == .powerpoint else { return }
+                var p = convert(event.locationInWindow, from: nil)
+                if !isFlipped { p.y = bounds.height - p.y }
+                MainActor.assumeIsolated {
+                    let hit = DeckStore.shared.rowFrames.first(where: { $0.value.contains(p) })?.key
+                    DeckStore.shared.selected = hit
+                    if let hit, event.clickCount >= 2 { DeckStore.shared.open(hit) }
+                }
+                return
+            }
+            let now = NSEvent.mouseLocation
+            if hypot(now.x - start.x, now.y - start.y) > 4 {
+                win.performDrag(with: event)
+                let k = kind
+                MainActor.assumeIsolated { WidgetManager.shared.scheduleSnap(k) }
+                return
+            }
+        }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard kind == .powerpoint else { super.keyDown(with: event); return }
+        let handled: Bool = MainActor.assumeIsolated {
+            let store = DeckStore.shared
+            let ids = store.decks.map(\.id)
+            let idx = store.selected.flatMap { ids.firstIndex(of: $0) }
+            switch event.keyCode {
+            case 125:   // down
+                guard !ids.isEmpty else { return true }
+                store.selected = ids[idx.map { min($0 + 1, ids.count - 1) } ?? 0]; return true
+            case 126:   // up
+                guard !ids.isEmpty else { return true }
+                store.selected = ids[idx.map { max($0 - 1, 0) } ?? ids.count - 1]; return true
+            case 36, 76:   // return, enter
+                if let sel = store.selected { store.open(sel) }; return true
+            case 53:   // esc
+                store.selected = nil; return true
+            default: return false
+            }
+        }
+        if !handled { super.keyDown(with: event) }
+    }
+}
+
+@MainActor
+final class WidgetManager: ObservableObject {
+    static let shared = WidgetManager()
+    let cell: CGFloat = 180
+    private(set) var windows: [WidgetKind: WidgetWindow] = [:]
+    private var snapWork: [WidgetKind: DispatchWorkItem] = [:]
+
+    func isVisible(_ kind: WidgetKind) -> Bool {
+        UserDefaults.standard.object(forKey: "show.\(kind.rawValue)") as? Bool ?? true
+    }
+
+    func setVisible(_ kind: WidgetKind, _ on: Bool) {
+        UserDefaults.standard.set(on, forKey: "show.\(kind.rawValue)")
+        objectWillChange.send()
+        if on { show(kind) } else { windows[kind]?.orderOut(nil) }
+    }
+
+    func start() {
+        for kind in WidgetKind.allCases where isVisible(kind) { show(kind) }   // Claude first: PowerPoint goes under it
+    }
+
+    func showAll() { for kind in WidgetKind.allCases { setVisible(kind, true) } }
+
+    func show(_ kind: WidgetKind) {
+        if let w = windows[kind] { w.orderFront(nil); return }
+        let view: AnyView = kind == .claude
+            ? AnyView(ClaudeWidgetView(store: Store.shared))
+            : AnyView(PowerPointWidgetView(store: DeckStore.shared))
+        let host = WidgetHostingView(rootView: view)
+        host.kind = kind
+        let w = WidgetWindow(contentRect: NSRect(origin: .zero, size: kind.size),
+                             styleMask: [.borderless], backing: .buffered, defer: false)
+        w.kind = kind
+        w.contentView = host
+        w.isOpaque = false
+        w.backgroundColor = .clear
+        w.hasShadow = false
+        // Same layer as the system desktop widgets: above wallpaper and icons, below app windows, on every Space.
+        w.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
+        w.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+        windows[kind] = w
+        let name = "Widget.\(kind.rawValue)"
+        let restored = w.setFrameUsingName(name)
+        w.setFrameAutosaveName(name)
+        w.setContentSize(kind.size)
+        if !restored || overlapsOther(kind) { placeDefault(kind) }
+        w.orderFront(nil)
+    }
+
+    // MARK: Geometry (CoreGraphics coordinates: top-left origin of the main screen)
+
+    private var screenHeight: CGFloat { NSScreen.screens.first?.frame.height ?? 0 }
+
+    func cgRect(_ w: NSWindow) -> CGRect {
+        CGRect(x: w.frame.minX, y: screenHeight - w.frame.maxY, width: w.frame.width, height: w.frame.height)
+    }
+
+    /// The system desktop widgets. `.optionAll`: they count as off-screen while app windows cover the desktop.
+    func systemWidgets() -> [(name: String, rect: CGRect)] {
+        let list = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
+        return list.compactMap { w in
+            guard let owner = w[kCGWindowOwnerName as String] as? String, owner.hasPrefix("Notification Cent"),
+                  (w[kCGWindowLayer as String] as? Int ?? 0) < 0,
+                  let b = w[kCGWindowBounds as String] as? [String: CGFloat], (b["Width"] ?? 0) >= 100 else { return nil }
+            return ((w[kCGWindowName as String] as? String) ?? "",
+                    CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0))
+        }
+    }
+
+    /// Everything a widget must not overlap: system widgets and our other visible widgets.
+    func obstacles(except kind: WidgetKind) -> [CGRect] {
+        systemWidgets().map(\.rect) + windows.filter { $0.key != kind && $0.value.isVisible }.map { cgRect($0.value) }
+    }
+
+    func overlapsOther(_ kind: WidgetKind) -> Bool {
+        guard let w = windows[kind] else { return false }
+        let mine = cgRect(w).insetBy(dx: 10, dy: 10)
+        return obstacles(except: kind).contains { $0.intersects(mine) }
+    }
+
+    func setTopLeft(_ kind: WidgetKind, _ x: CGFloat, _ y: CGFloat) {
+        guard let w = windows[kind] else { return }
+        w.setFrame(NSRect(x: x, y: screenHeight - y - kind.size.height, width: kind.size.width, height: kind.size.height),
+                   display: true)
+    }
+
+    /// Claude: under the Weather widget. PowerPoint: under the Claude widget. Otherwise the first free grid slot.
+    func placeDefault(_ kind: WidgetKind) {
+        let sys = systemWidgets()
+        let others = obstacles(except: kind)
+        func free(_ r: CGRect) -> Bool {
+            let bottom = screenHeight - (NSScreen.screens.first?.visibleFrame.minY ?? 0)
+            return r.maxY <= bottom && !others.contains { $0.insetBy(dx: 10, dy: 10).intersects(r) }
+        }
+        var anchor: CGRect?
+        if kind == .powerpoint, let c = windows[.claude], c.isVisible { anchor = cgRect(c) }
+        if anchor == nil { anchor = sys.first(where: { $0.name.localizedCaseInsensitiveContains("weather") })?.rect }
+        if let a = anchor {
+            let r = CGRect(x: a.minX, y: a.maxY, width: kind.size.width, height: kind.size.height)
+            if free(r) { setTopLeft(kind, r.minX, r.minY); return }
+        }
+        let ox = sys.map(\.rect.minX).min() ?? 8, oy = sys.map(\.rect.minY).min() ?? 41
+        let width = NSScreen.screens.first?.frame.width ?? 1440
+        for row in 0..<8 {
+            for col in 0..<12 {
+                let r = CGRect(x: ox + CGFloat(col) * cell, y: oy + CGFloat(row) * cell,
+                               width: kind.size.width, height: kind.size.height)
+                if r.maxX <= width - 150, free(r) { setTopLeft(kind, r.minX, r.minY); return }
+            }
+        }
+        setTopLeft(kind, ox, oy)
+    }
+
+    /// After a drag, snap onto the same 180pt grid the system widgets use.
+    func scheduleSnap(_ kind: WidgetKind) {
+        snapWork[kind]?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, NSEvent.pressedMouseButtons == 0, let w = self.windows[kind] else { return }
+                let sys = self.systemWidgets()
+                let ox = sys.map(\.rect.minX).min() ?? 8, oy = sys.map(\.rect.minY).min() ?? 41
+                let r = self.cgRect(w)
+                let sx = ox + ((r.minX - ox) / self.cell).rounded() * self.cell
+                let sy = oy + ((r.minY - oy) / self.cell).rounded() * self.cell
+                if abs(sx - r.minX) > 0.5 || abs(sy - r.minY) > 0.5 { self.setTopLeft(kind, sx, sy) }
+            }
+        }
+        snapWork[kind] = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+    }
+}
+
+/// Show/hide toggles, used in the menu bar panel.
+struct WidgetToggles: View {
+    @ObservedObject var manager = WidgetManager.shared
+    var body: some View {
+        ForEach(WidgetKind.allCases) { kind in
+            Toggle(kind.title, isOn: Binding(get: { manager.isVisible(kind) },
+                                             set: { manager.setVisible(kind, $0) }))
+        }
+    }
+}
+
+extension String: @retroactive Error {}

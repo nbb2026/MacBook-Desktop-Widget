@@ -1,0 +1,36 @@
+// MacBook Desktop Widget — desktop widgets for macOS that sit alongside the system widgets:
+//   • Claude: plan usage limits (5-hour, weekly) and Claude Code session status   (Claude.swift)
+//   • Recent PowerPoint: recently opened presentations, double-click to open       (PowerPoint.swift)
+// Shared window / placement / snapping code is in Widgets.swift.
+
+import SwiftUI
+import AppKit
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ note: Notification) {
+        WidgetManager.shared.start()
+    }
+
+    // Re-opening the app (Finder, Spotlight, `open`) shows the widgets again, including hidden ones.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        let m = WidgetManager.shared
+        if WidgetKind.allCases.allSatisfy({ !m.isVisible($0) }) { m.showAll() }
+        else { for kind in WidgetKind.allCases where m.isVisible(kind) { m.show(kind) } }
+        return true
+    }
+}
+
+@main
+struct MacBookDesktopWidgetApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
+
+    var body: some Scene {
+        MenuBarExtra {
+            Panel(store: Store.shared)
+        } label: {
+            MenuLabel(store: Store.shared)
+        }
+        .menuBarExtraStyle(.window)
+    }
+}

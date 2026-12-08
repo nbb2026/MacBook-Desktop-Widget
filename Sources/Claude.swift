@@ -1,4 +1,4 @@
-// ClaudeMeter — macOS menu bar app: Claude Code session status + plan usage limits.
+// Claude widget: Claude Code session status + plan usage limits.
 //
 // Data sources (all local except one HTTPS call to api.anthropic.com):
 //   • Sessions: ~/.claude/sessions/<pid>.json  (status "busy"/"idle", name, cwd) — only live pids are shown
@@ -150,7 +150,7 @@ final class Store: ObservableObject {
     }
 
     // Returns the OAuth access token, or a human-readable reason it could not be read.
-    // Diagnostics (exit status, stderr, JSON key names — never the secret) go to ~/Library/Logs/ClaudeMeter.log.
+    // Diagnostics (exit status, stderr, JSON key names — never the secret) go to ~/Library/Logs/MacBookDesktopWidget.log.
     nonisolated static func readToken() -> Result<Cred, String> {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/security")
@@ -235,7 +235,7 @@ final class Store: ObservableObject {
     }
 
     nonisolated static func log(_ msg: String) {
-        let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/ClaudeMeter.log")
+        let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/MacBookDesktopWidget.log")
         let line = "\(Date()) \(msg)\n"
         if let h = try? FileHandle(forWritingTo: url) { h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close() }
         else { try? line.write(to: url, atomically: true, encoding: .utf8) }
@@ -372,6 +372,10 @@ struct Panel: View {
                     Spacer()
                     Button { Task { await store.refreshLimits() } } label: { Image(systemName: "arrow.clockwise") }
                         .buttonStyle(.borderless).help("Refresh usage")
+                    Menu {
+                        WidgetToggles()
+                    } label: { Image(systemName: "rectangle.3.group") }
+                        .menuStyle(.borderlessButton).fixedSize().help("Desktop widgets")
                     Button { NSApp.terminate(nil) } label: { Image(systemName: "power") }
                         .buttonStyle(.borderless).help("Quit")
                 }
@@ -433,7 +437,7 @@ struct Ring: View {
 }
 
 // Medium-widget-sized card (344×164, like Weather / Up Next), inset 8pt in a 360×180 grid cell.
-struct WidgetView: View {
+struct ClaudeWidgetView: View {
     @ObservedObject var store: Store
 
     var body: some View {
@@ -501,8 +505,9 @@ struct WidgetView: View {
             .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
             .contextMenu {
                 Button("Refresh usage") { Task { await store.refreshLimits() } }
-                Button("Move under Weather") { (NSApp.delegate as? AppDelegate)?.placeUnderWeather() }
-                Button("Quit ClaudeMeter") { NSApp.terminate(nil) }
+                Button("Move under Weather") { WidgetManager.shared.placeDefault(.claude) }
+                Button("Hide this widget") { WidgetManager.shared.setVisible(.claude, false) }
+                Button("Quit MacBook Desktop Widget") { NSApp.terminate(nil) }
             }
             .padding(8)
         }
@@ -527,134 +532,3 @@ struct WidgetView: View {
         return "\(s / 86400)d"
     }
 }
-
-// White card like Calendar / Reminders; dark grey in Dark Mode.
-struct CardBackground: View {
-    @Environment(\.colorScheme) var scheme
-    var body: some View {
-        scheme == .dark ? Color(white: 0.13) : Color.white
-    }
-}
-
-// Left-drag anywhere on the card moves the window (SwiftUI swallows the click otherwise);
-// the app delegate snaps it to the widget grid once the drag ends. Right-click still opens the menu.
-final class DragHostingView<V: View>: NSHostingView<V> {
-    override var mouseDownCanMoveWindow: Bool { true }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseDown(with event: NSEvent) {
-        window?.performDrag(with: event)
-        (NSApp.delegate as? AppDelegate)?.scheduleSnap()
-    }
-}
-
-final class WidgetWindow: NSWindow {
-    override var canBecomeKey: Bool { true }   // so the right-click menu works
-}
-
-@MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
-    var window: WidgetWindow!
-    let cell: CGFloat = 180                       // macOS desktop widget grid cell (window incl. 8pt inset)
-    let size = NSSize(width: 360, height: 180)    // medium widget
-    var snapWork: DispatchWorkItem?
-
-    func applicationDidFinishLaunching(_ note: Notification) {
-        let host = DragHostingView(rootView: WidgetView(store: Store.shared))
-        window = WidgetWindow(contentRect: NSRect(origin: .zero, size: size),
-                              styleMask: [.borderless], backing: .buffered, defer: false)
-        window.contentView = host
-        window.isOpaque = false
-        window.backgroundColor = .clear
-        window.hasShadow = false
-        window.isMovableByWindowBackground = true
-        // Same layer as the system desktop widgets: above wallpaper and icons, below app windows, on every Space.
-        window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
-        window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
-        let restored = window.setFrameUsingName("ClaudeMeterWidget.v3")
-        window.setFrameAutosaveName("ClaudeMeterWidget.v3")
-        window.setContentSize(size)
-        if !restored || overlapsSystemWidget() { placeUnderWeather() }
-        window.orderFront(nil)
-        Store.log("widget window \(window.frame)")
-
-        NotificationCenter.default.addObserver(forName: NSWindow.didMoveNotification, object: window, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.scheduleSnap() }
-        }
-    }
-
-    /// Frames of the system desktop widgets, in CoreGraphics (top-left origin) coordinates.
-    func systemWidgets() -> [(name: String, rect: CGRect)] {
-        // .optionAll: widgets count as off-screen while app windows cover the desktop
-        let list = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
-        return list.compactMap { w in
-            guard let owner = w[kCGWindowOwnerName as String] as? String, owner.hasPrefix("Notification Cent"),
-                  (w[kCGWindowLayer as String] as? Int ?? 0) < 0,
-                  let b = w[kCGWindowBounds as String] as? [String: CGFloat] else { return nil }
-            return ((w[kCGWindowName as String] as? String) ?? "",
-                    CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0))
-        }
-    }
-
-    func overlapsSystemWidget() -> Bool {
-        guard let screenH = NSScreen.screens.first?.frame.height else { return false }
-        let f = window.frame
-        let mine = CGRect(x: f.minX, y: screenH - f.maxY, width: f.width, height: f.height).insetBy(dx: 10, dy: 10)
-        return systemWidgets().contains { $0.rect.intersects(mine) }
-    }
-
-    func setTopLeft(cgX: CGFloat, cgY: CGFloat) {
-        guard let screenH = NSScreen.screens.first?.frame.height else { return }
-        window.setFrame(NSRect(x: cgX, y: screenH - cgY - size.height, width: size.width, height: size.height),
-                        display: true)
-    }
-
-    func placeUnderWeather() {
-        let widgets = systemWidgets()
-        if let weather = widgets.first(where: { $0.name.localizedCaseInsensitiveContains("weather") }) {
-            setTopLeft(cgX: weather.rect.minX, cgY: weather.rect.maxY)
-        } else if let first = widgets.min(by: { ($0.rect.minY, $0.rect.minX) < ($1.rect.minY, $1.rect.minX) }) {
-            setTopLeft(cgX: first.rect.minX + cell, cgY: first.rect.minY + cell)
-        } else if let v = NSScreen.main?.visibleFrame {
-            window.setFrameTopLeftPoint(NSPoint(x: v.minX + 8, y: v.maxY - 8))
-        }
-    }
-
-    // After a drag, snap onto the same 180pt grid the system widgets use.
-    func scheduleSnap() {
-        snapWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self, NSEvent.pressedMouseButtons == 0,
-                      let screenH = NSScreen.screens.first?.frame.height else { return }
-                let widgets = self.systemWidgets()
-                let ox = widgets.map(\.rect.minX).min() ?? 8
-                let oy = widgets.map(\.rect.minY).min() ?? 41
-                let cgX = self.window.frame.minX, cgY = screenH - self.window.frame.maxY
-                let sx = ox + ((cgX - ox) / self.cell).rounded() * self.cell
-                let sy = oy + ((cgY - oy) / self.cell).rounded() * self.cell
-                if abs(sx - cgX) > 0.5 || abs(sy - cgY) > 0.5 { self.setTopLeft(cgX: sx, cgY: sy) }
-            }
-        }
-        snapWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
-    }
-
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        window?.orderFront(nil); return true
-    }
-}
-
-@main
-struct ClaudeMeterApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
-
-    var body: some Scene {
-        MenuBarExtra {
-            Panel(store: Store.shared)
-        } label: {
-            MenuLabel(store: Store.shared)
-        }
-        .menuBarExtraStyle(.window)
-    }
-}
-extension String: @retroactive Error {}

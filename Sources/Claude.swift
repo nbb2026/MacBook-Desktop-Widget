@@ -60,9 +60,15 @@ final class Store: ObservableObject {
 
     private var sessionTimer: Timer?
     private var limitTimer: Timer?
+    private var backoffUntil = Date.distantPast
+    private var retryAfter: TimeInterval?
     private var lastRenewAttempt = Date.distantPast   // at most one renewal attempt per 30 min
 
     init() {
+        if let data = UserDefaults.standard.data(forKey: "usage.last"), let cached = Self.parseLimits(data) {
+            limits = cached
+            lastLimitFetch = UserDefaults.standard.object(forKey: "usage.lastAt") as? Date
+        }
         refreshSessions()
         Task { await refreshLimits() }
         sessionTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
@@ -96,7 +102,8 @@ final class Store: ObservableObject {
         sessions = out.sorted { ($0.busy ? 0 : 1, $0.name) < ($1.busy ? 0 : 1, $1.name) }
     }
 
-    func refreshLimits() async {
+    func refreshLimits(force: Bool = false) async {
+        if !force, Date() < backoffUntil { return }
         var cred: Cred
         switch await Task.detached(operation: { Self.readToken() }).value {
         case .success(let c): cred = c
@@ -124,42 +131,58 @@ final class Store: ObservableObject {
             }
             guard code == 200 else {
                 Self.log("usage API HTTP \(code): \(String(data: data.prefix(300), encoding: .utf8) ?? "")")
-                limitError = code == 401 ? "Login expired and auto-renew failed — run `claude` in Terminal once"
-                                         : "Usage API returned HTTP \(code)"
-                return
-            }
-            guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
-            var out: [LimitInfo] = []
-            for item in obj["limits"] as? [[String: Any]] ?? [] {
-                guard let kind = item["kind"] as? String,
-                      let pct = (item["percent"] as? NSNumber)?.doubleValue else { continue }
-                let resets = Self.parseDate(item["resets_at"] as? String)
-                switch kind {
-                case "session":    out.append(LimitInfo(id: "five_hour", utilization: pct, resetsAt: resets))
-                case "weekly_all": out.append(LimitInfo(id: "seven_day", utilization: pct, resetsAt: resets))
-                default:
-                    let scope = item["scope"] as? [String: Any]
-                    let name = ((scope?["model"] as? [String: Any])?["display_name"] as? String)
-                        ?? ((scope?["surface"] as? [String: Any])?["display_name"] as? String)
-                        ?? (scope?["surface"] as? String)
-                        ?? kind.replacingOccurrences(of: "_", with: " ").capitalized
-                    let prefix = (item["group"] as? String) == "weekly" ? "Weekly · " : ""
-                    out.append(LimitInfo(id: "\(kind):\(name)", utilization: pct, resetsAt: resets, label: prefix + name))
+                if code == 429 {   // rate limited: wait before asking again
+                    let wait = max(retryAfter ?? 0, 300)
+                    backoffUntil = Date().addingTimeInterval(wait)
+                    if limits.isEmpty { limitError = "Usage service is busy (429). Retrying in \(Int(wait / 60)) min." }
+                } else if code == 401 {
+                    limitError = "Login expired and auto-renew failed — run `claude` in Terminal once"
+                } else if limits.isEmpty {
+                    limitError = "Usage API returned HTTP \(code)"
                 }
+                return   // otherwise keep showing the last good numbers
             }
-            if out.isEmpty {   // older response shape: one top-level object per limit
-                for (k, v) in obj {
-                    guard let d = v as? [String: Any], let u = d["utilization"] as? Double else { continue }
-                    out.append(LimitInfo(id: k, utilization: u, resetsAt: Self.parseDate(d["resets_at"] as? String)))
-                }
-                out.sort { ($0.order, $0.id) < ($1.order, $1.id) }
-            }
+            guard let out = Self.parseLimits(data) else { return }
             limits = out
             limitError = nil
             lastLimitFetch = Date()
+            // Remembered so the card has numbers right after launch and while the service is refusing requests.
+            UserDefaults.standard.set(data, forKey: "usage.last")
+            UserDefaults.standard.set(Date(), forKey: "usage.lastAt")
         } catch {
-            limitError = error.localizedDescription
+            if limits.isEmpty { limitError = error.localizedDescription }
         }
+    }
+
+    /// Limits from a usage response. Prefers the `limits` list (it carries per-model limits such as Fable).
+    nonisolated static func parseLimits(_ data: Data) -> [LimitInfo]? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        var out: [LimitInfo] = []
+        for item in obj["limits"] as? [[String: Any]] ?? [] {
+            guard let kind = item["kind"] as? String,
+                  let pct = (item["percent"] as? NSNumber)?.doubleValue else { continue }
+            let resets = Self.parseDate(item["resets_at"] as? String)
+            switch kind {
+            case "session":    out.append(LimitInfo(id: "five_hour", utilization: pct, resetsAt: resets))
+            case "weekly_all": out.append(LimitInfo(id: "seven_day", utilization: pct, resetsAt: resets))
+            default:
+                let scope = item["scope"] as? [String: Any]
+                let name = ((scope?["model"] as? [String: Any])?["display_name"] as? String)
+                    ?? ((scope?["surface"] as? [String: Any])?["display_name"] as? String)
+                    ?? (scope?["surface"] as? String)
+                    ?? kind.replacingOccurrences(of: "_", with: " ").capitalized
+                let prefix = (item["group"] as? String) == "weekly" ? "Weekly · " : ""
+                out.append(LimitInfo(id: "\(kind):\(name)", utilization: pct, resetsAt: resets, label: prefix + name))
+            }
+        }
+        if out.isEmpty {   // older response shape: one top-level object per limit
+            for (k, v) in obj {
+                guard let d = v as? [String: Any], let u = d["utilization"] as? Double else { continue }
+                out.append(LimitInfo(id: k, utilization: u, resetsAt: Self.parseDate(d["resets_at"] as? String)))
+            }
+            out.sort { ($0.order, $0.id) < ($1.order, $1.id) }
+        }
+        return out
     }
 
     func fetchUsage(_ token: String) async throws -> (Data, Int) {
@@ -168,7 +191,9 @@ final class Store: ObservableObject {
         req.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
         req.timeoutInterval = 20
         let (data, resp) = try await URLSession.shared.data(for: req)
-        return (data, (resp as? HTTPURLResponse)?.statusCode ?? 0)
+        let http = resp as? HTTPURLResponse
+        retryAfter = http?.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
+        return (data, http?.statusCode ?? 0)
     }
 
     // Returns the OAuth access token, or a human-readable reason it could not be read.
@@ -392,7 +417,7 @@ struct Panel: View {
                             .font(.system(size: 10)).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button { Task { await store.refreshLimits() } } label: { Image(systemName: "arrow.clockwise") }
+                    Button { Task { await store.refreshLimits(force: true) } } label: { Image(systemName: "arrow.clockwise") }
                         .buttonStyle(.borderless).help("Refresh usage")
                     Menu {
                         WidgetToggles()
@@ -487,7 +512,7 @@ struct ClaudeWidgetView: View {
                     }
                     Spacer(minLength: 0)
                 }
-                .frame(width: 222)
+                .frame(width: 222, alignment: .leading)
 
                 Rectangle().fill(Color.primary.opacity(0.08)).frame(width: 1)
 
@@ -526,7 +551,7 @@ struct ClaudeWidgetView: View {
             .background(CardBackground())
             .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
             .contextMenu {
-                Button("Refresh usage") { Task { await store.refreshLimits() } }
+                Button("Refresh usage") { Task { await store.refreshLimits(force: true) } }
                 Button("Move under Weather") { WidgetManager.shared.placeDefault(.claude) }
                 Button("Hide this widget") { WidgetManager.shared.setVisible(.claude, false) }
                 Button("Quit MacBook Desktop Widget") { NSApp.terminate(nil) }

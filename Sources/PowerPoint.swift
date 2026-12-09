@@ -152,7 +152,7 @@ struct DeckRow: View {
     }
 }
 
-// Same width as the ClaudeMeter card (344), two grid cells tall (344), inset 8pt in a 360×360 window.
+// Same width as the Claude card (524), two grid cells tall (344), inset 8pt in a 540×360 window.
 struct PowerPointWidgetView: View {
     @ObservedObject var store: DeckStore
 
@@ -174,7 +174,7 @@ struct PowerPointWidgetView: View {
             Spacer(minLength: 0)
         }
         .padding(14)
-        .frame(width: 344, height: 344, alignment: .topLeading)
+        .frame(width: 524, height: 344, alignment: .topLeading)
         .background(CardBackground())
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .onPreferenceChange(RowFramesKey.self) { frames in

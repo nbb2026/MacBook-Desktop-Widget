@@ -4,7 +4,7 @@ Desktop widgets for macOS that sit right alongside the system widgets (Clock, We
 
 | Widget | What it shows |
 |---|---|
-| **Claude** | Your Claude plan usage (5-hour session limit, weekly limit, per-model weekly limits) as rings with time until reset, and every running Claude Code session with a pulsing dot while it is working |
+| **Claude** | Your Claude plan usage (5-hour session limit, weekly limit, and per-model weekly limits such as Fable) as rings with time until reset, and every running Claude Code session with a pulsing dot while it is working |
 | **Recent PowerPoint** | Your 7 most recently opened presentations with folder and time; double-click (or ↑/↓ then Return) to open one |
 
 - Cards live on the desktop-widget layer: above the wallpaper, below app windows, on every Space.

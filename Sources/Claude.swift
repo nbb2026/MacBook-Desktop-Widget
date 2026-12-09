@@ -25,8 +25,10 @@ struct LimitInfo: Identifiable {
     let id: String       // API key, e.g. five_hour, seven_day, seven_day_opus
     let utilization: Double
     let resetsAt: Date?
+    var label: String? = nil   // set for per-model / per-surface limits, e.g. "Weekly · Fable"
 
     var title: String {
+        if let label { return label }
         switch id {
         case "five_hour": return "5-hour session"
         case "seven_day": return "Weekly · all models"
@@ -128,11 +130,31 @@ final class Store: ObservableObject {
             }
             guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
             var out: [LimitInfo] = []
-            for (k, v) in obj {
-                guard let d = v as? [String: Any], let u = d["utilization"] as? Double else { continue }
-                out.append(LimitInfo(id: k, utilization: u, resetsAt: Self.parseDate(d["resets_at"] as? String)))
+            for item in obj["limits"] as? [[String: Any]] ?? [] {
+                guard let kind = item["kind"] as? String,
+                      let pct = (item["percent"] as? NSNumber)?.doubleValue else { continue }
+                let resets = Self.parseDate(item["resets_at"] as? String)
+                switch kind {
+                case "session":    out.append(LimitInfo(id: "five_hour", utilization: pct, resetsAt: resets))
+                case "weekly_all": out.append(LimitInfo(id: "seven_day", utilization: pct, resetsAt: resets))
+                default:
+                    let scope = item["scope"] as? [String: Any]
+                    let name = ((scope?["model"] as? [String: Any])?["display_name"] as? String)
+                        ?? ((scope?["surface"] as? [String: Any])?["display_name"] as? String)
+                        ?? (scope?["surface"] as? String)
+                        ?? kind.replacingOccurrences(of: "_", with: " ").capitalized
+                    let prefix = (item["group"] as? String) == "weekly" ? "Weekly · " : ""
+                    out.append(LimitInfo(id: "\(kind):\(name)", utilization: pct, resetsAt: resets, label: prefix + name))
+                }
             }
-            limits = out.sorted { ($0.order, $0.id) < ($1.order, $1.id) }
+            if out.isEmpty {   // older response shape: one top-level object per limit
+                for (k, v) in obj {
+                    guard let d = v as? [String: Any], let u = d["utilization"] as? Double else { continue }
+                    out.append(LimitInfo(id: k, utilization: u, resetsAt: Self.parseDate(d["resets_at"] as? String)))
+                }
+                out.sort { ($0.order, $0.id) < ($1.order, $1.id) }
+            }
+            limits = out
             limitError = nil
             lastLimitFetch = Date()
         } catch {
@@ -436,7 +458,7 @@ struct Ring: View {
     }
 }
 
-// Medium-widget-sized card (344×164, like Weather / Up Next), inset 8pt in a 360×180 grid cell.
+// Three grid cells wide (524×164 card, inset 8pt in a 540×180 window): room for three usage rings.
 struct ClaudeWidgetView: View {
     @ObservedObject var store: Store
 
@@ -459,13 +481,13 @@ struct ClaudeWidgetView: View {
                     } else {
                         HStack(alignment: .top, spacing: 4) {
                             ForEach(store.limits) {
-                                Ring(limit: $0, now: ctx.date, diameter: store.limits.count > 2 ? 40 : 54)
+                                Ring(limit: $0, now: ctx.date, diameter: store.limits.count > 3 ? 42 : 54)
                             }
                         }
                     }
                     Spacer(minLength: 0)
                 }
-                .frame(width: 150)
+                .frame(width: 222)
 
                 Rectangle().fill(Color.primary.opacity(0.08)).frame(width: 1)
 
@@ -500,7 +522,7 @@ struct ClaudeWidgetView: View {
                 }
             }
             .padding(14)
-            .frame(width: 344, height: 164, alignment: .topLeading)
+            .frame(width: 524, height: 164, alignment: .topLeading)
             .background(CardBackground())
             .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
             .contextMenu {

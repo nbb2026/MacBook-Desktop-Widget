@@ -9,7 +9,7 @@ enum WidgetKind: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String { self == .claude ? "Claude usage" : "Recent PowerPoint" }
     // Window size = card + 8pt inset on each side, like the system widgets' grid cells.
-    var size: NSSize { self == .claude ? NSSize(width: 360, height: 180) : NSSize(width: 360, height: 360) }
+    var size: NSSize { self == .claude ? NSSize(width: 540, height: 180) : NSSize(width: 540, height: 360) }
 }
 
 // White card like Calendar / Reminders; dark grey in Dark Mode.
@@ -134,6 +134,7 @@ final class WidgetManager: ObservableObject {
         w.setContentSize(kind.size)
         if !restored || overlapsOther(kind) { placeDefault(kind) }
         w.orderFront(nil)
+        scheduleSnap(kind)   // a restored position can be a few points off the grid
     }
 
     // MARK: Geometry (CoreGraphics coordinates: top-left origin of the main screen)

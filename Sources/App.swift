@@ -1,6 +1,6 @@
 // MacBook Desktop Widget — desktop widgets for macOS that sit alongside the system widgets:
 //   • Claude: plan usage limits (5-hour, weekly) and Claude Code session status   (Claude.swift)
-//   • Recent PowerPoint: recently opened presentations, double-click to open       (PowerPoint.swift)
+//   • Recent Files: recently opened PowerPoint files and PDFs, double-click to open  (RecentFiles.swift)
 // Shared window / placement / snapping code is in Widgets.swift.
 
 import SwiftUI

@@ -5,7 +5,7 @@ Desktop widgets for macOS that sit right alongside the system widgets (Clock, We
 | Widget | What it shows |
 |---|---|
 | **Claude** | Your Claude plan usage (5-hour session limit, weekly limit, and per-model weekly limits such as Fable) as rings with time until reset, and every running Claude Code session with a pulsing dot while it is working |
-| **Recent PowerPoint** | Your 7 most recently opened presentations with folder and time; double-click (or ↑/↓ then Return) to open one |
+| **Recent Files** | Your 7 most recently opened PowerPoint files (left) and PDFs (right) with folder and time; double-click (or arrow keys then Return) to open one |
 
 - Cards live on the desktop-widget layer: above the wallpaper, below app windows, on every Space.
 - Drag a card anywhere and it snaps to the macOS widget grid; positions are remembered.
@@ -21,7 +21,7 @@ Desktop widgets for macOS that sit right alongside the system widgets (Clock, We
 3. Open it. The app is not notarized by Apple, so the first time macOS blocks it:
    - open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**, or
    - run once in Terminal: `xattr -dr com.apple.quarantine "/Applications/MacBook Desktop Widget.app"`
-4. Allow access to your **Desktop, Documents and Downloads** folders when asked; the Recent PowerPoint widget needs it to see your presentations.
+4. Allow access to your **Desktop, Documents and Downloads** folders when asked; the Recent Files widget needs it to see your files.
 
 Universal app (Apple Silicon and Intel), macOS 14 Sonoma or later.
 
@@ -30,7 +30,7 @@ To start it at login: **System Settings → General → Login Items → +** and 
 ## Using it
 
 - **Move**: drag a card; it snaps to the widget grid.
-- **Recent PowerPoint**: click to select, double-click to open; after a click, ↑/↓ move the selection, Return opens, Esc clears. Right-click a row for Open / Show in Finder.
+- **Recent Files**: click to select, double-click to open; after a click, ↑/↓ move the selection, ←/→ switch between the PowerPoint and PDF columns, Return opens, Esc clears. Right-click a row for Open / Show in Finder.
 - **Right-click a card**: refresh, move back to its default spot, hide the widget, quit.
 - **Show a hidden widget**: menu bar item → widgets button, or simply open the app again.
 - Like system widgets, the cards are behind app windows; click the wallpaper to show the desktop.
@@ -58,15 +58,15 @@ The Claude desktop app keeps its login to itself, so the CLI login is needed eve
 
 The usage endpoint is not a documented public API and may change.
 
-## Recent PowerPoint widget: how it works
+## Recent Files widget: how it works
 
-It asks Spotlight (`mdfind`) for presentations by their "last opened" date (`kMDItemLastUsedDate`) every 20 seconds, so it matches what you open from Finder or PowerPoint. Files inside other apps' private containers (for example attachments saved inside a chat app) are not indexed by Spotlight and do not appear. Nothing leaves your Mac.
+It asks Spotlight (`mdfind`) for presentations and PDFs by their "last opened" date (`kMDItemLastUsedDate`) every 20 seconds, so it matches what you open from Finder, PowerPoint or Preview. Files inside other apps' private containers (for example attachments saved inside a chat app) are not indexed by Spotlight and do not appear. Nothing leaves your Mac.
 
 ## Troubleshooting
 
 Details are written to `~/Library/Logs/MacBookDesktopWidget.log` (status codes and messages only, never tokens).
 
-- *Recent PowerPoint is empty*: allow the folder access in **System Settings → Privacy & Security → Files and Folders**.
+- *Recent Files is empty*: allow the folder access in **System Settings → Privacy & Security → Files and Folders**.
 - *"No Claude login in Keychain"*: install the Claude Code CLI and run `/login` (see above).
 
 ## Build from source
@@ -85,7 +85,7 @@ cd MacBook-Desktop-Widget
 | `Sources/App.swift` | App entry point and menu bar item |
 | `Sources/Widgets.swift` | Shared widget window, drag / click / keyboard handling, placement and grid snapping |
 | `Sources/Claude.swift` | Claude usage and session data, Claude card and menu bar panel |
-| `Sources/PowerPoint.swift` | Recent presentations data and card |
+| `Sources/RecentFiles.swift` | Recent PowerPoint / PDF data and card |
 
 ## License
 

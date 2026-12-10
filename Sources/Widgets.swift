@@ -5,9 +5,9 @@ import SwiftUI
 import AppKit
 
 enum WidgetKind: String, CaseIterable, Identifiable {
-    case claude, powerpoint
+    case claude, powerpoint   // `powerpoint` is the Recent Files widget (name kept so saved settings carry over)
     var id: String { rawValue }
-    var title: String { self == .claude ? "Claude usage" : "Recent PowerPoint" }
+    var title: String { self == .claude ? "Claude usage" : "Recent Files" }
     // Window size = card + 8pt inset on each side, like the system widgets' grid cells.
     var size: NSSize { self == .claude ? NSSize(width: 540, height: 180) : NSSize(width: 540, height: 360) }
 }
@@ -23,8 +23,8 @@ final class WidgetWindow: NSWindow {
     override var canBecomeKey: Bool { true }   // right-click menus and keyboard focus
 }
 
-// Left-drag (more than 4pt) moves the widget, then it snaps to the grid. For the PowerPoint widget a click
-// selects a row, a double-click opens it, and ↑/↓ / Return / Esc work once it has been clicked.
+// Left-drag (more than 4pt) moves the widget, then it snaps to the grid. For the Recent Files widget a click
+// selects a row, a double-click opens it, and the arrow keys / Return / Esc work once it has been clicked.
 // Right-click goes to SwiftUI for the context menus.
 final class WidgetHostingView: NSHostingView<AnyView> {
     var kind: WidgetKind = .claude
@@ -47,9 +47,9 @@ final class WidgetHostingView: NSHostingView<AnyView> {
                 var p = convert(event.locationInWindow, from: nil)
                 if !isFlipped { p.y = bounds.height - p.y }
                 MainActor.assumeIsolated {
-                    let hit = DeckStore.shared.rowFrames.first(where: { $0.value.contains(p) })?.key
-                    DeckStore.shared.selected = hit
-                    if let hit, event.clickCount >= 2 { DeckStore.shared.open(hit) }
+                    let hit = FileStore.shared.rowFrames.first(where: { $0.value.contains(p) })?.key
+                    FileStore.shared.selected = hit
+                    if let hit, event.clickCount >= 2 { FileStore.shared.open(hit) }
                 }
                 return
             }
@@ -66,16 +66,12 @@ final class WidgetHostingView: NSHostingView<AnyView> {
     override func keyDown(with event: NSEvent) {
         guard kind == .powerpoint else { super.keyDown(with: event); return }
         let handled: Bool = MainActor.assumeIsolated {
-            let store = DeckStore.shared
-            let ids = store.decks.map(\.id)
-            let idx = store.selected.flatMap { ids.firstIndex(of: $0) }
+            let store = FileStore.shared
             switch event.keyCode {
-            case 125:   // down
-                guard !ids.isEmpty else { return true }
-                store.selected = ids[idx.map { min($0 + 1, ids.count - 1) } ?? 0]; return true
-            case 126:   // up
-                guard !ids.isEmpty else { return true }
-                store.selected = ids[idx.map { max($0 - 1, 0) } ?? ids.count - 1]; return true
+            case 125: store.moveSelection(.down); return true
+            case 126: store.moveSelection(.up); return true
+            case 123: store.moveSelection(.left); return true
+            case 124: store.moveSelection(.right); return true
             case 36, 76:   // return, enter
                 if let sel = store.selected { store.open(sel) }; return true
             case 53:   // esc
@@ -114,7 +110,7 @@ final class WidgetManager: ObservableObject {
         if let w = windows[kind] { w.orderFront(nil); return }
         let view: AnyView = kind == .claude
             ? AnyView(ClaudeWidgetView(store: Store.shared))
-            : AnyView(PowerPointWidgetView(store: DeckStore.shared))
+            : AnyView(RecentFilesWidgetView(store: FileStore.shared))
         let host = WidgetHostingView(rootView: view)
         host.kind = kind
         let w = WidgetWindow(contentRect: NSRect(origin: .zero, size: kind.size),
@@ -174,7 +170,7 @@ final class WidgetManager: ObservableObject {
                    display: true)
     }
 
-    /// Claude: under the Weather widget. PowerPoint: under the Claude widget. Otherwise the first free grid slot.
+    /// Claude: under the Weather widget. Recent Files: under the Claude widget. Otherwise the first free grid slot.
     func placeDefault(_ kind: WidgetKind) {
         let sys = systemWidgets()
         let others = obstacles(except: kind)

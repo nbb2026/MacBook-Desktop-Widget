@@ -6,6 +6,7 @@ Desktop widgets for macOS that sit right alongside the system widgets (Clock, We
 |---|---|
 | **Claude** | Your Claude plan usage (5-hour session limit, weekly limit, and per-model weekly limits such as Fable) as rings with time until reset, and every running Claude Code session with a pulsing dot while it is working |
 | **Recent Files** | Your 7 most recently opened PowerPoint files (left) and PDFs (right) with folder and time; double-click (or arrow keys then Return) to open one |
+| **Genshin** | Status of the daily BetterGI run on a Windows PC (read over ssh), resin left, next run, and the Primogem count |
 
 - Cards live on the desktop-widget layer: above the wallpaper, below app windows, on every Space.
 - Drag a card anywhere and it snaps to the macOS widget grid; positions are remembered.
@@ -57,6 +58,13 @@ The Claude desktop app keeps its login to itself, so the CLI login is needed eve
 **Login renewal:** access tokens expire after a few hours. The app then asks the official `claude` CLI to renew its own login (first `claude auth status`, then if needed a one-word Haiku request via `claude -p`), at most once every 30 minutes. The app never handles the refresh token itself.
 
 The usage endpoint is not a documented public API and may change.
+
+## Genshin widget: how it works
+
+- Shows the daily [BetterGI](https://github.com/babalae/better-genshin-impact) one-dragon run on a Windows PC: done / running / skipped / not run yet, how long it took, domain runs and resin left, and the next scheduled run.
+- Every 5 minutes (every 30 s during a run) the app runs one read-only PowerShell query on the PC over `ssh`. The host alias defaults to `winpc`; change it with `defaults write io.github.nbb2026.macbookdesktopwidget genshin.host <alias>`. It expects BetterGI's logs in `E:\BetterGI\log`, a scheduler log at `%USERPROFILE%\BetterGI-Schedule\schedule.log` and a scheduled task named "BetterGI Daily OneDragon". The scheduler script that writes that log is in [AI4game](https://github.com/nbb2026/AI4game/tree/main/1-Game/1-Genshin).
+- Primogems appear once something writes a line `PRIMOGEMS=<number>` into BetterGI's log; until then the card shows "—".
+- No game icons are included. BetterGI is a separate project by [babalae](https://github.com/babalae/better-genshin-impact) and its contributors; this app only reads its log and is not affiliated with it or with HoYoverse.
 
 ## Recent Files widget: how it works
 

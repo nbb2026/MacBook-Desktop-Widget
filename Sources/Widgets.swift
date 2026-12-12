@@ -5,11 +5,23 @@ import SwiftUI
 import AppKit
 
 enum WidgetKind: String, CaseIterable, Identifiable {
-    case claude, powerpoint   // `powerpoint` is the Recent Files widget (name kept so saved settings carry over)
+    case claude, powerpoint, genshin   // `powerpoint` is the Recent Files widget (name kept so saved settings carry over)
     var id: String { rawValue }
-    var title: String { self == .claude ? "Claude usage" : "Recent Files" }
+    var title: String {
+        switch self {
+        case .claude: return "Claude usage"
+        case .powerpoint: return "Recent Files"
+        case .genshin: return "Genshin"
+        }
+    }
     // Window size = card + 8pt inset on each side, like the system widgets' grid cells.
-    var size: NSSize { self == .claude ? NSSize(width: 540, height: 180) : NSSize(width: 540, height: 360) }
+    var size: NSSize {
+        switch self {
+        case .powerpoint: return NSSize(width: 540, height: 360)
+        case .genshin: return NSSize(width: 360, height: 180)
+        default: return NSSize(width: 540, height: 180)
+        }
+    }
 }
 
 // White card like Calendar / Reminders; dark grey in Dark Mode.
@@ -108,9 +120,12 @@ final class WidgetManager: ObservableObject {
 
     func show(_ kind: WidgetKind) {
         if let w = windows[kind] { w.orderFront(nil); return }
-        let view: AnyView = kind == .claude
-            ? AnyView(ClaudeWidgetView(store: Store.shared))
-            : AnyView(RecentFilesWidgetView(store: FileStore.shared))
+        let view: AnyView
+        switch kind {
+        case .claude: view = AnyView(ClaudeWidgetView(store: Store.shared))
+        case .powerpoint: view = AnyView(RecentFilesWidgetView(store: FileStore.shared))
+        case .genshin: view = AnyView(GenshinWidgetView(store: GenshinStore.shared))
+        }
         let host = WidgetHostingView(rootView: view)
         host.kind = kind
         let w = WidgetWindow(contentRect: NSRect(origin: .zero, size: kind.size),
@@ -147,7 +162,8 @@ final class WidgetManager: ObservableObject {
         return list.compactMap { w in
             guard let owner = w[kCGWindowOwnerName as String] as? String, owner.hasPrefix("Notification Cent"),
                   (w[kCGWindowLayer as String] as? Int ?? 0) < 0,
-                  let b = w[kCGWindowBounds as String] as? [String: CGFloat], (b["Width"] ?? 0) >= 100 else { return nil }
+                  let b = w[kCGWindowBounds as String] as? [String: CGFloat], (b["Width"] ?? 0) >= 100,
+                  (b["X"] ?? 0) >= 0 else { return nil }   // negative x: the drag placeholder, not a widget
             return ((w[kCGWindowName as String] as? String) ?? "",
                     CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0))
         }
@@ -170,7 +186,8 @@ final class WidgetManager: ObservableObject {
                    display: true)
     }
 
-    /// Claude: under the Weather widget. Recent Files: under the Claude widget. Otherwise the first free grid slot.
+    /// Claude: under the Weather widget. Recent Files: under Claude. Genshin: under Claude, right side.
+    /// Otherwise the first free grid slot.
     func placeDefault(_ kind: WidgetKind) {
         let sys = systemWidgets()
         let others = obstacles(except: kind)
@@ -178,8 +195,14 @@ final class WidgetManager: ObservableObject {
             let bottom = screenHeight - (NSScreen.screens.first?.visibleFrame.minY ?? 0)
             return r.maxY <= bottom && !others.contains { $0.insetBy(dx: 10, dy: 10).intersects(r) }
         }
+        // Genshin (two cells wide): the right two-thirds under the Claude card, beside a one-cell widget.
+        if kind == .genshin, let c = windows[.claude], c.isVisible {
+            let a = cgRect(c)
+            let r = CGRect(x: a.minX + cell, y: a.maxY, width: kind.size.width, height: kind.size.height)
+            if free(r) { setTopLeft(kind, r.minX, r.minY); return }
+        }
         var anchor: CGRect?
-        if kind == .powerpoint, let c = windows[.claude], c.isVisible { anchor = cgRect(c) }
+        if anchor == nil, kind != .claude, let c = windows[.claude], c.isVisible { anchor = cgRect(c) }
         if anchor == nil { anchor = sys.first(where: { $0.name.localizedCaseInsensitiveContains("weather") })?.rect }
         if let a = anchor {
             let r = CGRect(x: a.minX, y: a.maxY, width: kind.size.width, height: kind.size.height)
@@ -202,12 +225,19 @@ final class WidgetManager: ObservableObject {
         snapWork[kind]?.cancel()
         let work = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
-                guard let self, NSEvent.pressedMouseButtons == 0, let w = self.windows[kind] else { return }
+                guard let self, let w = self.windows[kind] else { return }
+                if NSEvent.pressedMouseButtons != 0 { self.scheduleSnap(kind); return }   // still dragging
                 let sys = self.systemWidgets()
                 let ox = sys.map(\.rect.minX).min() ?? 8, oy = sys.map(\.rect.minY).min() ?? 41
                 let r = self.cgRect(w)
-                let sx = ox + ((r.minX - ox) / self.cell).rounded() * self.cell
-                let sy = oy + ((r.minY - oy) / self.cell).rounded() * self.cell
+                var sx = ox + ((r.minX - ox) / self.cell).rounded() * self.cell
+                var sy = oy + ((r.minY - oy) / self.cell).rounded() * self.cell
+                // macOS sometimes keeps its own widgets a few points off the grid: line up with a
+                // system widget in the same row or column rather than sit a few points out of step.
+                for o in sys.map(\.rect) {
+                    if abs(o.minY - sy) <= 8, o.maxX <= sx + 8 || o.minX >= sx + r.width - 8 { sy = o.minY }
+                    if abs(o.minX - sx) <= 8, o.maxY <= sy + 8 || o.minY >= sy + r.height - 8 { sx = o.minX }
+                }
                 if abs(sx - r.minX) > 0.5 || abs(sy - r.minY) > 0.5 { self.setTopLeft(kind, sx, sy) }
             }
         }

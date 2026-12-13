@@ -8,6 +8,7 @@ Desktop widgets for macOS that sit right alongside the system widgets (Clock, We
 | **Recent Files** | Your 7 most recently opened PowerPoint files (left) and PDFs (right) with folder and time; double-click (or arrow keys then Return) to open one |
 | **Genshin** | Status of the daily BetterGI run on a Windows PC (read over ssh), resin left, next run, and the Primogem count |
 | **Folder Tree** | Any folder as a left-to-right tree: its contents on the left, and each folder you click branches out into its subfolders and files on the right |
+| **Simulation** | Progress of a batch of Monte-Carlo runs on a Windows PC, read over ssh: runs finished per engine (Java on the CPU, Python on the GPU), the run in progress, and when the batch should finish |
 
 - Cards live on the desktop-widget layer: above the wallpaper, below app windows, on every Space.
 - Drag a card anywhere and it snaps to the macOS widget grid; positions are remembered.
@@ -35,6 +36,7 @@ To start it at login: **System Settings → General → Login Items → +** and 
 - **Claude**: if the Claude Code CLI gets signed out, the card shows a **Sign in** button. It runs `claude auth login`, which opens the sign-in page in your browser; approve there and the card reloads.
 - **Recent Files**: click to select, double-click to open; after a click, ↑/↓ move the selection, ←/→ switch between the PowerPoint and PDF columns, Return opens, Esc clears. Right-click a row for Open / Show in Finder.
 - **Folder Tree**: right-click → **Choose folder…** to pick the folder. Click a folder to branch it out (click again to fold it), double-click anything to open it. Long columns scroll. Click an item and press Return to rename it in place, as in Finder (Esc cancels). ⌥⌘C copies the selected item's path. The arrow keys move the selection: ↑/↓ within a column, → into a folder, ← back out. Deeper than three levels, the tree slides right and a back button appears in the corner.
+- **Simulation**: tell it the project folder on the PC with `defaults write io.github.nbb2026.macbookdesktopwidget sim.root '<folder>'` (it uses the same ssh host as the Genshin card; `sim.host` overrides it). The folder layout it reads is described at the top of `Sources/Simulation.swift`.
 - **Right-click a card**: refresh, move back to its default spot, hide the widget, quit.
 - **Show a hidden widget**: menu bar item → widgets button, or simply open the app again.
 - Like system widgets, the cards are behind app windows; click the wallpaper to show the desktop.

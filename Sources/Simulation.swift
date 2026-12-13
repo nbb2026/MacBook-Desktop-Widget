@@ -1,5 +1,5 @@
 // Simulation widget: progress of a batch of Monte-Carlo runs on a Windows PC, read over ssh.
-// It expects the layout of the K-map study project: a launcher log `_remote\run_*.log` with lines such as
+// It expects this layout in the project folder: a launcher log `_remote\run_*.log` with lines such as
 // "java <run> started", "python <run> done in 12.3 min", "pause until <time>", "resume", "all done";
 // finished runs in `results\<newest>\java_v4\V4\*.map` and `results\<newest>\python_v5\maps\*.json`;
 // the Java run's own progress lines ("<run> step 582/50000 ... t=60s") in `java_v4\<run>.out`.

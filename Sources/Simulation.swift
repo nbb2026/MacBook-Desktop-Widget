@@ -3,7 +3,7 @@
 // "java <run> started", "python <run> done in 12.3 min", "pause until <time>", "resume", "all done";
 // finished runs in `results\<newest>\java_v4\V4\*.map` and `results\<newest>\python_v5\maps\*.json`;
 // the Java run's own progress lines ("<run> step 582/50000 ... t=60s") in `java_v4\<run>.out`.
-// Settings (UserDefaults): `sim.root` = the project folder on the PC (required, ASCII path),
+// Settings (UserDefaults): `sim.root` = the project folder on the PC (required, ASCII path, written with forward slashes: D:/my project),
 // `sim.host` = ssh alias (default: the Genshin card's host, else "winpc").
 
 import SwiftUI
@@ -312,7 +312,7 @@ struct SimulationWidgetView: View {
                 }
                 if store.root == nil {
                     Spacer()
-                    Text("Set the project folder on the PC:\ndefaults write … sim.root 'D:\\\\my project'")
+                    Text("Set the project folder on the PC:\ndefaults write … sim.root 'D:/my project'")
                         .font(.system(size: 10)).foregroundStyle(.secondary)
                     Spacer()
                 } else {

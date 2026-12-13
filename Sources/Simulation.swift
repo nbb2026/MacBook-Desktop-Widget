@@ -30,7 +30,8 @@ struct SimStatus {
     var java = SimEngine()
     var python = SimEngine()
     var pausedUntil: Date?
-    var gpu: Int?
+    var gpu: Int?               // load in percent, whole PC
+    var cpu: Int?
 
     /// PC clock now, carried forward from the last fetch.
     func pcTime(_ now: Date) -> Date { pcNow.addingTimeInterval(now.timeIntervalSince(fetched)) }
@@ -115,6 +116,8 @@ final class SimStore: ObservableObject {
     $o.procs=@(Get-CimInstance Win32_Process | Where-Object {$_.CommandLine -match 'RunV4|run_kmap_batch'} | ForEach-Object {($_.Name -replace '\.exe$','')+'|'+$_.CreationDate.ToString('s')})
     $g=& nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>$null | Select-Object -First 1
     if($g){$o.gpu="$g".Trim()}
+    $c=(Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'").PercentProcessorTime
+    if($c -ne $null){$o.cpu=[int]$c}
     'SIM-JSON:'+($o | ConvertTo-Json -Compress)
     """#
 
@@ -198,6 +201,7 @@ final class SimStore: ObservableObject {
         s.java.done = o["jdone"] as? Int ?? 0
         s.python.done = o["pdone"] as? Int ?? 0
         s.gpu = (o["gpu"] as? String).flatMap { Int($0) }
+        s.cpu = o["cpu"] as? Int
 
         // The launcher's log: what is running, how long runs took, pauses, the end.
         var finished = false
@@ -279,8 +283,9 @@ struct SimEngineRow: View {
         }
         var parts: [String] = []
         if let run = engine.run { parts.append(run) }
-        if let s = engine.step, let n = engine.steps { parts.append("\(Int(Double(s) / Double(max(n, 1)) * 100))%") }
-        else if let f = status.currentFraction(engine, now) { parts.append("~\(Int(f * 100))%") }
+        if let s = engine.step, let n = engine.steps {
+            parts.append("step \(s.formatted()) / \(n.formatted()) (\(Int(Double(s) / Double(max(n, 1)) * 100))%)")
+        } else if let f = status.currentFraction(engine, now) { parts.append("about \(Int(f * 100))% through") }
         else if let t = engine.started { parts.append(Self.span(status.pcTime(now).timeIntervalSince(t)) + " so far") }
         return parts.joined(separator: " · ")
     }
@@ -317,9 +322,9 @@ struct SimulationWidgetView: View {
                     Spacer()
                 } else {
                     Spacer(minLength: 6)
-                    SimEngineRow(title: "JAVA · CPU", engine: s.java, status: s, now: now)
+                    SimEngineRow(title: "JAVA · ON CPU", engine: s.java, status: s, now: now)
                     Spacer(minLength: 6)
-                    SimEngineRow(title: "PYTHON · GPU", engine: s.python, status: s, now: now)
+                    SimEngineRow(title: "PYTHON · ON GPU", engine: s.python, status: s, now: now)
                     Spacer(minLength: 6)
                     Text(footer(s, now)).font(.system(size: 10).monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
                 }
@@ -364,6 +369,7 @@ struct SimulationWidgetView: View {
         var parts: [String] = []
         if let eta = s.eta(now) { parts.append("Done ~ " + dayTime(eta, now)) }
         else if s.state == .running { parts.append("Estimating the finish time…") }
+        if s.state == .running, let c = s.cpu { parts.append("CPU \(c)%") }
         if s.state == .running, let g = s.gpu { parts.append("GPU \(g)%") }
         let age = now.timeIntervalSince(s.fetched)
         if s.fetched != .distantPast, age > 600 { parts.append("updated " + SimEngineRow.span(age) + " ago") }

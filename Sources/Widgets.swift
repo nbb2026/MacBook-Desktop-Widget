@@ -5,13 +5,14 @@ import SwiftUI
 import AppKit
 
 enum WidgetKind: String, CaseIterable, Identifiable {
-    case claude, powerpoint, genshin   // `powerpoint` is the Recent Files widget (name kept so saved settings carry over)
+    case claude, powerpoint, genshin, tree   // `powerpoint` is the Recent Files widget (name kept so saved settings carry over)
     var id: String { rawValue }
     var title: String {
         switch self {
         case .claude: return "Claude usage"
         case .powerpoint: return "Recent Files"
         case .genshin: return "Genshin"
+        case .tree: return "Folder Tree"
         }
     }
     // Window size = card + 8pt inset on each side, like the system widgets' grid cells.
@@ -19,6 +20,7 @@ enum WidgetKind: String, CaseIterable, Identifiable {
         switch self {
         case .powerpoint: return NSSize(width: 540, height: 360)
         case .genshin: return NSSize(width: 360, height: 180)
+        case .tree: return NSSize(width: 720, height: 360)
         default: return NSSize(width: 540, height: 180)
         }
     }
@@ -58,6 +60,11 @@ final class WidgetHostingView: NSHostingView<AnyView> {
                 guard kind != .genshin else { return }
                 var p = convert(event.locationInWindow, from: nil)
                 if !isFlipped { p.y = bounds.height - p.y }
+                if kind == .tree {   // card coordinates: the card is inset 8pt in the window
+                    let q = CGPoint(x: p.x - 8, y: p.y - 8), clicks = event.clickCount
+                    MainActor.assumeIsolated { TreeStore.shared.click(at: q, count: clicks) }
+                    return
+                }
                 if kind == .claude {   // the only clickable thing is "Sign in", shown when the CLI is signed out
                     MainActor.assumeIsolated {
                         let store = Store.shared
@@ -132,6 +139,7 @@ final class WidgetManager: ObservableObject {
         case .claude: view = AnyView(ClaudeWidgetView(store: Store.shared))
         case .powerpoint: view = AnyView(RecentFilesWidgetView(store: FileStore.shared))
         case .genshin: view = AnyView(GenshinWidgetView(store: GenshinStore.shared))
+        case .tree: view = AnyView(FolderTreeWidgetView(store: TreeStore.shared))
         }
         let host = WidgetHostingView(rootView: view)
         host.kind = kind

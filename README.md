@@ -7,6 +7,7 @@ Desktop widgets for macOS that sit right alongside the system widgets (Clock, We
 | **Claude** | Your Claude plan usage (5-hour session limit, weekly limit, and per-model weekly limits such as Fable) as rings with time until reset, and every running Claude Code session with a pulsing dot while it is working |
 | **Recent Files** | Your 7 most recently opened PowerPoint files (left) and PDFs (right) with folder and time; double-click (or arrow keys then Return) to open one |
 | **Genshin** | Status of the daily BetterGI run on a Windows PC (read over ssh), resin left, next run, and the Primogem count |
+| **Folder Tree** | Any folder as a left-to-right tree: the root on the left, and each folder you click branches out into its subfolders and files on the right |
 
 - Cards live on the desktop-widget layer: above the wallpaper, below app windows, on every Space.
 - Drag a card anywhere and it snaps to the macOS widget grid; positions are remembered.
@@ -33,6 +34,7 @@ To start it at login: **System Settings → General → Login Items → +** and 
 - **Move**: drag a card; it snaps to the widget grid.
 - **Claude**: if the Claude Code CLI gets signed out, the card shows a **Sign in** button. It runs `claude auth login`, which opens the sign-in page in your browser; approve there and the card reloads.
 - **Recent Files**: click to select, double-click to open; after a click, ↑/↓ move the selection, ←/→ switch between the PowerPoint and PDF columns, Return opens, Esc clears. Right-click a row for Open / Show in Finder.
+- **Folder Tree**: right-click → **Choose folder…** to pick the folder. Click a folder to branch it out (click again to fold it), double-click anything to open it. Deeper than three levels, the tree slides right and the node on the left steps back.
 - **Right-click a card**: refresh, move back to its default spot, hide the widget, quit.
 - **Show a hidden widget**: menu bar item → widgets button, or simply open the app again.
 - Like system widgets, the cards are behind app windows; click the wallpaper to show the desktop.

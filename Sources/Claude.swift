@@ -18,6 +18,7 @@ struct SessionInfo: Identifiable {
     let cwd: String
     let status: String
     let since: Date?
+    var host: String? = nil   // the desktop app's id for the session ("local_…"), if it runs there
     var busy: Bool { status == "busy" }
 }
 
@@ -83,6 +84,67 @@ final class Store: ObservableObject {
     }
 
     var busyCount: Int { sessions.filter(\.busy).count }
+    // MARK: Session list on the card: selection, scrolling, opening
+
+    static let sessionRowHeight: CGFloat = 19
+    static let sessionRowsShown = 6
+    @Published var selectedSession: Int?      // pid
+    @Published var sessionScroll: CGFloat = 0
+
+    /// Busy sessions first, then the most recently active.
+    var orderedSessions: [SessionInfo] {
+        sessions.filter(\.busy) + sessions.filter { !$0.busy }
+            .sorted { ($0.since ?? .distantPast) > ($1.since ?? .distantPast) }
+    }
+
+    var maxSessionScroll: CGFloat {
+        max(0, CGFloat(sessions.count - Self.sessionRowsShown) * Self.sessionRowHeight)
+    }
+
+    func scrollSessions(by dy: CGFloat) {
+        let now = min(max(0, sessionScroll), maxSessionScroll)
+        let new = min(max(0, now - dy), maxSessionScroll)
+        if new != now { sessionScroll = new }
+    }
+
+    /// A click on the card (window coordinates): select the row under it, open it on a double-click.
+    func clickSession(at p: CGPoint, count: Int) {
+        guard let list = frames["sessions"], list.contains(p) else { selectedSession = nil; return }
+        let all = orderedSessions
+        let offset = min(max(0, sessionScroll), maxSessionScroll)
+        let i = Int((p.y - list.minY + offset) / Self.sessionRowHeight)
+        guard all.indices.contains(i) else { selectedSession = nil; return }
+        selectedSession = all[i].id
+        if count >= 2 { open(all[i]) }
+    }
+
+    /// Up / down arrows: move the selection and keep it in view.
+    func moveSessionSelection(down: Bool) {
+        let all = orderedSessions
+        guard !all.isEmpty else { return }
+        var i = all.firstIndex { $0.id == selectedSession } ?? (down ? -1 : all.count)
+        i = min(max(0, i + (down ? 1 : -1)), all.count - 1)
+        selectedSession = all[i].id
+        let h = Self.sessionRowHeight, top = CGFloat(i) * h
+        var offset = min(max(0, sessionScroll), maxSessionScroll)
+        if top < offset { offset = top }
+        if top + h > offset + CGFloat(Self.sessionRowsShown) * h { offset = top + h - CGFloat(Self.sessionRowsShown) * h }
+        if offset != sessionScroll { sessionScroll = offset }
+    }
+
+    func openSelectedSession() {
+        if let s = sessions.first(where: { $0.id == selectedSession }) { open(s) }
+    }
+
+    /// Show the session in the Claude desktop app; a session running elsewhere (a terminal) opens its folder.
+    func open(_ s: SessionInfo) {
+        if let host = s.host, host.range(of: "^local_[A-Za-z0-9-]+$", options: .regularExpression) != nil,
+           let url = URL(string: "claude://code/continue?session=\(host)") {
+            NSWorkspace.shared.open(url)
+        } else if !s.cwd.isEmpty {
+            NSWorkspace.shared.open(URL(fileURLWithPath: s.cwd))
+        }
+    }
     var fiveHour: LimitInfo? { limits.first { $0.id == "five_hour" } }
 
     func refreshSessions() {
@@ -100,7 +162,8 @@ final class Store: ObservableObject {
             let ms = (d["statusUpdatedAt"] as? Double) ?? (d["updatedAt"] as? Double)
             out.append(SessionInfo(id: pid, name: name, cwd: cwd,
                                    status: d["status"] as? String ?? "?",
-                                   since: ms.map { Date(timeIntervalSince1970: $0 / 1000) }))
+                                   since: ms.map { Date(timeIntervalSince1970: $0 / 1000) },
+                                   host: d["hostSessionId"] as? String))
         }
         sessions = out.sorted { ($0.busy ? 0 : 1, $0.name) < ($1.busy ? 0 : 1, $1.name) }
     }
@@ -567,25 +630,48 @@ struct ClaudeWidgetView: View {
                     Text(store.busyCount > 0 ? "\(store.busyCount) WORKING" : "ALL IDLE")
                         .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(store.busyCount > 0 ? Color.green : Color.secondary)
-                    let rows = rowsToShow()
-                    ForEach(rows.shown) { s in
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(s.busy ? Color.green : Color.primary.opacity(0.25))
-                                .frame(width: 6, height: 6)
-                                .opacity(s.busy && Int(ctx.date.timeIntervalSince1970) % 2 == 0 ? 0.35 : 1)
-                                .animation(.easeInOut(duration: 0.6), value: ctx.date)
-                            Text(s.name)
-                                .font(.system(size: 11, weight: s.busy ? .semibold : .regular)).lineLimit(1)
-                            Spacer(minLength: 4)
-                            Text(s.busy ? "now" : elapsedShort(s.since, ctx.date))
-                                .font(.system(size: 10).monospacedDigit())
-                                .foregroundStyle(s.busy ? Color.green : Color.secondary)
+                    let all = store.orderedSessions
+                    let rowH = Store.sessionRowHeight, shown = CGFloat(Store.sessionRowsShown) * rowH
+                    let maxOffset = store.maxSessionScroll
+                    let offset = min(max(0, store.sessionScroll), maxOffset)
+                    ZStack(alignment: .topTrailing) {
+                        VStack(spacing: 0) {
+                            ForEach(all) { s in
+                                HStack(spacing: 6) {
+                                    Circle()
+                                        .fill(s.busy ? Color.green : Color.primary.opacity(0.25))
+                                        .frame(width: 6, height: 6)
+                                        .opacity(s.busy && Int(ctx.date.timeIntervalSince1970) % 2 == 0 ? 0.35 : 1)
+                                        .animation(.easeInOut(duration: 0.6), value: ctx.date)
+                                    Text(s.name)
+                                        .font(.system(size: 11, weight: s.busy ? .semibold : .regular)).lineLimit(1)
+                                    Spacer(minLength: 4)
+                                    Text(s.busy ? "now" : elapsedShort(s.since, ctx.date))
+                                        .font(.system(size: 10).monospacedDigit())
+                                        .foregroundStyle(s.busy ? Color.green : Color.secondary)
+                                }
+                                .padding(.horizontal, 5)
+                                .frame(height: rowH)
+                                .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .fill(store.selectedSession == s.id ? Color.accentColor.opacity(0.22) : Color.clear))
+                            }
+                        }
+                        .padding(.trailing, maxOffset > 0 ? 8 : 0)
+                        .offset(y: -offset)
+                        .frame(height: shown, alignment: .top)
+                        if maxOffset > 0 {   // scrollbar: a track with a thumb sized to the part in view
+                            let thumb = max(16, shown * shown / (CGFloat(all.count) * rowH))
+                            Capsule().fill(Color.primary.opacity(0.07)).frame(width: 3, height: shown)
+                            Capsule().fill(Color.primary.opacity(0.35)).frame(width: 3, height: thumb)
+                                .offset(y: (shown - thumb) * offset / maxOffset)
                         }
                     }
-                    if rows.hidden > 0 {
-                        Text("+ \(rows.hidden) more").font(.system(size: 9)).foregroundStyle(.secondary)
-                    }
+                    .frame(height: shown, alignment: .top)
+                    .clipped()
+                    .padding(.leading, -5)
+                    .background(GeometryReader { g in
+                        Color.clear.preference(key: RowFramesKey.self, value: ["sessions": g.frame(in: .global)])
+                    })
                     if store.sessions.isEmpty {
                         Text("No sessions").font(.system(size: 10)).foregroundStyle(.secondary)
                     }
@@ -608,16 +694,6 @@ struct ClaudeWidgetView: View {
             }
             .padding(8)
         }
-    }
-
-    // Busy sessions first, then most recently active; at most 6 lines including the "+ N more" line.
-    func rowsToShow() -> (shown: [SessionInfo], hidden: Int) {
-        let busy = store.sessions.filter(\.busy)
-        let idle = store.sessions.filter { !$0.busy }
-            .sorted { ($0.since ?? .distantPast) > ($1.since ?? .distantPast) }
-        let all = busy + idle
-        let cap = all.count > 6 ? 5 : 6
-        return (Array(all.prefix(cap)), max(0, all.count - cap))
     }
 
     func elapsedShort(_ since: Date?, _ now: Date) -> String {

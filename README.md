@@ -4,7 +4,7 @@ Desktop widgets for macOS that sit right alongside the system widgets (Clock, We
 
 | Widget | What it shows |
 |---|---|
-| **Claude** | Your Claude plan usage (5-hour session limit, weekly limit, and per-model weekly limits such as Fable) as rings with time until reset, and every running Claude Code session with a pulsing dot while it is working |
+| **Claude** | Your Claude plan usage (5-hour session limit, weekly limit, and per-model weekly limits such as Fable) as rings with time until reset, and every running Claude Code session with a pulsing dot while it is working. The session list scrolls; click a session to select it, double-click (or Return) to open it in the Claude desktop app, and use the up / down arrow keys to move the selection |
 | **Recent Files** | Your 7 most recently opened PowerPoint files (left) and PDFs (right) with folder and time; double-click (or arrow keys then Return) to open one |
 | **Genshin** | Status of the daily BetterGI run on a Windows PC (read over ssh), resin left, next run, and the Primogem count |
 | **Folder Tree** | Any folder as a left-to-right tree: its contents on the left, and each folder you click branches out into its subfolders and files on the right |

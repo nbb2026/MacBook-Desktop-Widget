@@ -48,13 +48,13 @@ final class WidgetHostingView: NSHostingView<AnyView>, NSTextFieldDelegate {
     private var renameRow: TreeRow?
 
     override var mouseDownCanMoveWindow: Bool { true }
-    override var acceptsFirstResponder: Bool { kind == .powerpoint || kind == .tree }
+    override var acceptsFirstResponder: Bool { kind == .powerpoint || kind == .tree || kind == .claude }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func mouseDown(with event: NSEvent) {
         guard let win = window else { return }
         endRename(commit: true)
-        if kind == .powerpoint || kind == .tree {
+        if kind == .powerpoint || kind == .tree || kind == .claude {
             NSApp.activate(ignoringOtherApps: true)
             win.makeKey()
             win.makeFirstResponder(self)
@@ -78,10 +78,12 @@ final class WidgetHostingView: NSHostingView<AnyView>, NSTextFieldDelegate {
                     MainActor.assumeIsolated { TreeStore.shared.click(at: q, count: clicks) }
                     return
                 }
-                if kind == .claude {   // the only clickable thing is "Sign in", shown when the CLI is signed out
+                if kind == .claude {   // "Sign in" (shown when the CLI is signed out), or a row of the session list
+                    let clicks = event.clickCount
                     MainActor.assumeIsolated {
                         let store = Store.shared
                         if store.needsLogin, store.frames["signin"]?.insetBy(dx: -3, dy: -3).contains(p) == true { store.signIn() }
+                        else { store.clickSession(at: p, count: clicks) }
                     }
                     return
                 }
@@ -105,6 +107,11 @@ final class WidgetHostingView: NSHostingView<AnyView>, NSTextFieldDelegate {
     // MARK: Folder Tree: scrolling and renaming
 
     override func scrollWheel(with event: NSEvent) {
+        if kind == .claude {   // the session list
+            let dy = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * Store.sessionRowHeight
+            MainActor.assumeIsolated { Store.shared.scrollSessions(by: dy) }
+            return
+        }
         guard kind == .tree, renameField == nil else { super.scrollWheel(with: event); return }
         var p = convert(event.locationInWindow, from: nil)
         if !isFlipped { p.y = bounds.height - p.y }
@@ -179,6 +186,16 @@ final class WidgetHostingView: NSHostingView<AnyView>, NSTextFieldDelegate {
             case 123: MainActor.assumeIsolated { TreeStore.shared.moveSelection(.left) }
             case 124: MainActor.assumeIsolated { TreeStore.shared.moveSelection(.right) }
             case 53: MainActor.assumeIsolated { TreeStore.shared.selected = nil }   // esc
+            default: super.keyDown(with: event)
+            }
+            return
+        }
+        if kind == .claude {
+            switch event.keyCode {
+            case 125: MainActor.assumeIsolated { Store.shared.moveSessionSelection(down: true) }
+            case 126: MainActor.assumeIsolated { Store.shared.moveSessionSelection(down: false) }
+            case 36, 76: MainActor.assumeIsolated { Store.shared.openSelectedSession() }   // return, enter
+            case 53: MainActor.assumeIsolated { Store.shared.selectedSession = nil }       // esc
             default: super.keyDown(with: event)
             }
             return

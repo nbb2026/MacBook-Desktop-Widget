@@ -229,7 +229,9 @@ final class WidgetManager: ObservableObject {
             for col in 0..<12 {
                 let r = CGRect(x: ox + CGFloat(col) * cell, y: oy + CGFloat(row) * cell,
                                width: kind.size.width, height: kind.size.height)
-                if r.maxX <= width - 150, free(r) { setTopLeft(kind, r.minX, r.minY); return }
+                // Leave the right edge clear for desktop icons, unless the card is too wide to fit otherwise.
+                let margin: CGFloat = kind.size.width > 540 ? 8 : 150
+                if r.maxX <= width - margin, free(r) { setTopLeft(kind, r.minX, r.minY); return }
             }
         }
         setTopLeft(kind, ox, oy)

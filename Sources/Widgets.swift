@@ -165,6 +165,10 @@ final class WidgetHostingView: NSHostingView<AnyView>, NSTextFieldDelegate {
         if kind == .tree {
             switch event.keyCode {
             case 36, 76: beginRename()                                              // return, enter
+            case 125: MainActor.assumeIsolated { TreeStore.shared.moveSelection(.down) }
+            case 126: MainActor.assumeIsolated { TreeStore.shared.moveSelection(.up) }
+            case 123: MainActor.assumeIsolated { TreeStore.shared.moveSelection(.left) }
+            case 124: MainActor.assumeIsolated { TreeStore.shared.moveSelection(.right) }
             case 53: MainActor.assumeIsolated { TreeStore.shared.selected = nil }   // esc
             default: super.keyDown(with: event)
             }

@@ -2,6 +2,7 @@
 // clicking a folder branches its contents out in the next column to the right, with connector lines. When the
 // tree gets deeper than three columns the view slides right and a back chip appears in the top-left corner.
 // Long columns scroll. Click an item and press Return to rename it in place (Esc cancels), or ⌥⌘C to copy its path.
+// The arrow keys move the selection: up/down within a column, right into a folder, left back out.
 // Choose the folder from the card's right-click menu (stored in UserDefaults as "tree.root").
 
 import SwiftUI
@@ -215,6 +216,60 @@ final class TreeStore: ObservableObject {
         let now = min(max(0, scroll[col.key] ?? 0), col.maxOffset)
         let new = min(max(0, now - dy), col.maxOffset)
         if new != now { scroll[col.key] = new }
+    }
+
+    enum Move { case up, down, left, right }
+
+    /// Arrow keys. Up/down move the selection within its column (scrolling it into view); right opens the
+    /// selected folder and steps into it; left steps back to the folder the column belongs to.
+    func moveSelection(_ move: Move) {
+        guard root != nil else { return }
+        let firstShown = max(0, path.count + 1 - Self.columns)
+        // Which column is the selection in? (Its parent folder must be one of the folders on the path.)
+        var level: Int?
+        if let selected {
+            let parent = URL(fileURLWithPath: selected).deletingLastPathComponent().path
+            level = (0...path.count).first { url(level: $0)?.path == parent }
+        }
+        guard let level, let folder = url(level: level),
+              let index = children(of: folder).firstIndex(where: { $0.id == selected }) else {
+            // Nothing selected yet: start at the expanded folder of the first column, or its first item.
+            guard let folder = url(level: firstShown) else { return }
+            let list = children(of: folder)
+            let start = firstShown < path.count ? list.firstIndex { $0.name == path[firstShown] } : nil
+            if !list.isEmpty { select(start ?? 0, in: folder, level: firstShown) }
+            return
+        }
+        let list = children(of: folder)
+        switch move {
+        case .up: select(max(0, index - 1), in: folder, level: level)
+        case .down: select(min(list.count - 1, index + 1), in: folder, level: level)
+        case .right:
+            let item = list[index]
+            guard item.isFolder else { return }
+            if !(level < path.count && path[level] == item.name) { setPath(Array(path.prefix(level)) + [item.name]) }
+            if !children(of: item.url).isEmpty { select(0, in: item.url, level: level + 1) }   // empty while it loads
+        case .left:
+            guard level > 0, let parent = url(level: level - 1),
+                  let i = children(of: parent).firstIndex(where: { $0.name == path[level - 1] }) else { return }
+            select(i, in: parent, level: level - 1)
+        }
+    }
+
+    /// Select item `index` of `folder` and scroll its column so the row is on screen.
+    private func select(_ index: Int, in folder: URL, level: Int) {
+        let list = children(of: folder)
+        guard list.indices.contains(index) else { return }
+        selected = list[index].id
+        let slid = path.count + 1 > Self.columns
+        let available = Self.card.height - (slid ? 30 : 8) - 8
+        let content = CGFloat(list.count) * Self.rowHeight
+        guard content > available else { return }
+        let top = CGFloat(index) * Self.rowHeight
+        var offset = min(max(0, scroll[folder.path] ?? 0), content - available)
+        if top < offset { offset = top }
+        if top + Self.rowHeight > offset + available { offset = top + Self.rowHeight - available }
+        scroll[folder.path] = offset
     }
 
     /// Put a path on the clipboard: the given one, else the selected item's, else the root folder's.

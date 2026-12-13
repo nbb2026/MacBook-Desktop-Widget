@@ -34,7 +34,7 @@ To start it at login: **System Settings → General → Login Items → +** and 
 - **Move**: drag a card; it snaps to the widget grid.
 - **Claude**: if the Claude Code CLI gets signed out, the card shows a **Sign in** button. It runs `claude auth login`, which opens the sign-in page in your browser; approve there and the card reloads.
 - **Recent Files**: click to select, double-click to open; after a click, ↑/↓ move the selection, ←/→ switch between the PowerPoint and PDF columns, Return opens, Esc clears. Right-click a row for Open / Show in Finder.
-- **Folder Tree**: right-click → **Choose folder…** to pick the folder. Click a folder to branch it out (click again to fold it), double-click anything to open it. Long columns scroll. Click an item and press Return to rename it in place, as in Finder (Esc cancels). ⌥⌘C copies the selected item's path. Deeper than three levels, the tree slides right and a back button appears in the corner.
+- **Folder Tree**: right-click → **Choose folder…** to pick the folder. Click a folder to branch it out (click again to fold it), double-click anything to open it. Long columns scroll. Click an item and press Return to rename it in place, as in Finder (Esc cancels). ⌥⌘C copies the selected item's path. The arrow keys move the selection: ↑/↓ within a column, → into a folder, ← back out. Deeper than three levels, the tree slides right and a back button appears in the corner.
 - **Right-click a card**: refresh, move back to its default spot, hide the widget, quit.
 - **Show a hidden widget**: menu bar item → widgets button, or simply open the app again.
 - Like system widgets, the cards are behind app windows; click the wallpaper to show the desktop.

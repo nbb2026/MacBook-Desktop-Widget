@@ -55,9 +55,16 @@ final class WidgetHostingView: NSHostingView<AnyView> {
         let start = NSEvent.mouseLocation
         while let next = win.nextEvent(matching: [.leftMouseUp, .leftMouseDragged]) {
             if next.type == .leftMouseUp {
-                guard kind == .powerpoint else { return }
+                guard kind != .genshin else { return }
                 var p = convert(event.locationInWindow, from: nil)
                 if !isFlipped { p.y = bounds.height - p.y }
+                if kind == .claude {   // the only clickable thing is "Sign in", shown when the CLI is signed out
+                    MainActor.assumeIsolated {
+                        let store = Store.shared
+                        if store.needsLogin, store.frames["signin"]?.insetBy(dx: -3, dy: -3).contains(p) == true { store.signIn() }
+                    }
+                    return
+                }
                 MainActor.assumeIsolated {
                     let hit = FileStore.shared.rowFrames.first(where: { $0.value.contains(p) })?.key
                     FileStore.shared.selected = hit
@@ -254,6 +261,30 @@ struct WidgetToggles: View {
             Toggle(kind.title, isOn: Binding(get: { manager.isVisible(kind) },
                                              set: { manager.setVisible(kind, $0) }))
         }
+    }
+}
+
+/// A pill-shaped button for a card. The hosting view handles left clicks itself (so a card can be dragged),
+/// so the button only reports its frame under `id` through RowFramesKey; the click is hit-tested there.
+struct CardButton: View {
+    let id: String
+    let title: String
+    let symbol: String
+    var prominent = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: symbol)
+            Text(title)
+        }
+        .font(.system(size: 11, weight: .semibold))
+        .foregroundStyle(prominent ? Color.white : Color.primary)
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .background(Capsule().fill(prominent ? Color.accentColor : Color.primary.opacity(0.08)))
+        .contentShape(Capsule())
+        .background(GeometryReader { g in
+            Color.clear.preference(key: RowFramesKey.self, value: [id: g.frame(in: .global)])
+        })
     }
 }
 

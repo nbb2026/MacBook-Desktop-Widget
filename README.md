@@ -31,6 +31,7 @@ To start it at login: **System Settings → General → Login Items → +** and 
 ## Using it
 
 - **Move**: drag a card; it snaps to the widget grid.
+- **Claude**: if the Claude Code CLI gets signed out, the card shows a **Sign in** button. It runs `claude auth login`, which opens the sign-in page in your browser; approve there and the card reloads.
 - **Recent Files**: click to select, double-click to open; after a click, ↑/↓ move the selection, ←/→ switch between the PowerPoint and PDF columns, Return opens, Esc clears. Right-click a row for Open / Show in Finder.
 - **Right-click a card**: refresh, move back to its default spot, hide the widget, quit.
 - **Show a hidden widget**: menu bar item → widgets button, or simply open the app again.

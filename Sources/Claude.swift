@@ -56,6 +56,9 @@ final class Store: ObservableObject {
     @Published var sessions: [SessionInfo] = []
     @Published var limits: [LimitInfo] = []
     @Published var limitError: String?
+    @Published var needsLogin = false     // the CLI is signed out: the card offers "Sign in"
+    @Published var signingIn = false
+    var frames: [String: CGRect] = [:]    // button frames in the widget, for click hit-testing
     @Published var lastLimitFetch: Date?
 
     private var sessionTimer: Timer?
@@ -102,12 +105,48 @@ final class Store: ObservableObject {
         sessions = out.sorted { ($0.busy ? 0 : 1, $0.name) < ($1.busy ? 0 : 1, $1.name) }
     }
 
+    /// Start the Claude Code CLI's own sign-in (`claude auth login`). It opens the sign-in page in the
+    /// browser; the user approves there, the CLI stores the login, and the card reloads.
+    func signIn() {
+        guard !signingIn else { return }
+        signingIn = true
+        Task.detached {
+            let ok = Self.runCLILogin()
+            await MainActor.run {
+                self.signingIn = false
+                if !ok { self.limitError = "Sign-in did not finish. Click to try again, or run `claude` in Terminal and type /login." }
+            }
+            await self.refreshLimits(force: true)
+        }
+    }
+
+    nonisolated static func runCLILogin() -> Bool {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        guard let cli = [home + "/.local/bin/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
+            .first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+            log("login: claude CLI not found"); return false
+        }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: cli)
+        p.arguments = ["auth", "login", "--claudeai"]
+        p.currentDirectoryURL = FileManager.default.temporaryDirectory
+        p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+        p.standardInput = FileHandle.nullDevice
+        do { try p.run() } catch { log("login: could not run claude: \(error)"); return false }
+        let deadline = Date().addingTimeInterval(300)   // time to approve in the browser
+        while p.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.5) }
+        if p.isRunning { p.terminate(); log("login: timed out waiting for the browser sign-in"); return false }
+        log("login: `claude auth login` exit \(p.terminationStatus)")
+        if case .success = readToken() { return true }
+        return false
+    }
+
     func refreshLimits(force: Bool = false) async {
         if !force, Date() < backoffUntil { return }
         var cred: Cred
         switch await Task.detached(operation: { Self.readToken() }).value {
         case .success(let c): cred = c
-        case .failure(let why): limitError = why; return
+        case .failure(let why): limitError = why; needsLogin = true; return
         }
         // Renew a few minutes before the access token expires.
         if let exp = cred.expires, exp < Date().addingTimeInterval(300) {
@@ -136,7 +175,8 @@ final class Store: ObservableObject {
                     backoffUntil = Date().addingTimeInterval(wait)
                     if limits.isEmpty { limitError = "Usage service is busy (429). Retrying in \(Int(wait / 60)) min." }
                 } else if code == 401 {
-                    limitError = "Login expired and auto-renew failed — run `claude` in Terminal once"
+                    limitError = "Login expired and could not be renewed."
+                    needsLogin = true
                 } else if limits.isEmpty {
                     limitError = "Usage API returned HTTP \(code)"
                 }
@@ -145,6 +185,7 @@ final class Store: ObservableObject {
             guard let out = Self.parseLimits(data) else { return }
             limits = out
             limitError = nil
+            needsLogin = false
             lastLimitFetch = Date()
             // Remembered so the card has numbers right after launch and while the service is refusing requests.
             UserDefaults.standard.set(data, forKey: "usage.last")
@@ -224,7 +265,7 @@ final class Store: ObservableObject {
         }
         if let tok = findToken(obj) { return .success(Cred(token: tok, expires: findExpiry(obj))) }
         log("no claudeAiOauth login; top-level keys: \((obj as? [String: Any])?.keys.sorted() ?? [])")
-        return .failure("No Claude login in Keychain. Install the Claude Code CLI and run /login once.")
+        return .failure("Claude Code is signed out on this Mac.")
     }
 
     nonisolated static func findExpiry(_ o: Any) -> Date? {
@@ -499,8 +540,13 @@ struct ClaudeWidgetView: View {
                     .font(.system(size: 14, weight: .bold))
                     Spacer(minLength: 0)
                     if let err = store.limitError {
-                        Label(err, systemImage: "exclamationmark.triangle")
-                            .font(.system(size: 10)).foregroundStyle(.orange).lineLimit(5)
+                        Label(store.signingIn ? "Finish signing in in your browser…" : err,
+                              systemImage: "exclamationmark.triangle")
+                            .font(.system(size: 10)).foregroundStyle(.orange).lineLimit(4)
+                        if store.needsLogin && !store.signingIn {
+                            CardButton(id: "signin", title: "Sign in", symbol: "person.crop.circle.badge.checkmark",
+                                       prominent: true)
+                        }
                     } else if store.limits.isEmpty {
                         Text("Loading usage…").font(.system(size: 10)).foregroundStyle(.secondary)
                     } else {
@@ -550,8 +596,12 @@ struct ClaudeWidgetView: View {
             .frame(width: 524, height: 164, alignment: .topLeading)
             .background(CardBackground())
             .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .onPreferenceChange(RowFramesKey.self) { frames in
+                MainActor.assumeIsolated { Store.shared.frames = frames }
+            }
             .contextMenu {
                 Button("Refresh usage") { Task { await store.refreshLimits(force: true) } }
+                if store.needsLogin { Button("Sign in to Claude") { store.signIn() } }
                 Button("Move under Weather") { WidgetManager.shared.placeDefault(.claude) }
                 Button("Hide this widget") { WidgetManager.shared.setVisible(.claude, false) }
                 Button("Quit MacBook Desktop Widget") { NSApp.terminate(nil) }

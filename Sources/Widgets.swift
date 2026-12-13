@@ -39,17 +39,21 @@ final class WidgetWindow: NSWindow {
 
 // Left-drag (more than 4pt) moves the widget, then it snaps to the grid. For the Recent Files widget a click
 // selects a row, a double-click opens it, and the arrow keys / Return / Esc work once it has been clicked.
+// The Folder Tree widget also takes the scroll wheel, and Return to rename the selected item.
 // Right-click goes to SwiftUI for the context menus.
-final class WidgetHostingView: NSHostingView<AnyView> {
+final class WidgetHostingView: NSHostingView<AnyView>, NSTextFieldDelegate {
     var kind: WidgetKind = .claude
+    private var renameField: NSTextField?      // Folder Tree: the inline rename box
+    private var renameRow: TreeRow?
 
     override var mouseDownCanMoveWindow: Bool { true }
-    override var acceptsFirstResponder: Bool { kind == .powerpoint }
+    override var acceptsFirstResponder: Bool { kind == .powerpoint || kind == .tree }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func mouseDown(with event: NSEvent) {
         guard let win = window else { return }
-        if kind == .powerpoint {
+        endRename(commit: true)
+        if kind == .powerpoint || kind == .tree {
             NSApp.activate(ignoringOtherApps: true)
             win.makeKey()
             win.makeFirstResponder(self)
@@ -89,7 +93,72 @@ final class WidgetHostingView: NSHostingView<AnyView> {
         }
     }
 
+    // MARK: Folder Tree: scrolling and renaming
+
+    override func scrollWheel(with event: NSEvent) {
+        guard kind == .tree, renameField == nil else { super.scrollWheel(with: event); return }
+        var p = convert(event.locationInWindow, from: nil)
+        if !isFlipped { p.y = bounds.height - p.y }
+        let dy = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * TreeStore.rowHeight
+        MainActor.assumeIsolated { TreeStore.shared.scrollBy(dy, at: CGPoint(x: p.x - 8, y: p.y - 8)) }
+    }
+
+    /// Put a text field over the selected row, with the name (minus its extension) selected, as Finder does.
+    private func beginRename() {
+        MainActor.assumeIsolated {
+            guard renameField == nil, let row = TreeStore.shared.selectedRow() else { return }
+            let h: CGFloat = 20
+            var frame = NSRect(x: 8 + row.rect.minX + 21, y: 8 + row.rect.midY - h / 2, width: row.rect.width - 22, height: h)
+            if !isFlipped { frame.origin.y = bounds.height - frame.maxY }
+            let field = NSTextField(frame: frame)
+            field.stringValue = row.item.name
+            field.font = .systemFont(ofSize: 11)
+            field.isBezeled = true
+            field.bezelStyle = .squareBezel
+            field.focusRingType = .exterior
+            field.cell?.isScrollable = true
+            field.cell?.wraps = false
+            field.delegate = self
+            addSubview(field)
+            renameField = field
+            renameRow = row
+            window?.makeFirstResponder(field)
+            let name = row.item.name as NSString
+            let stem = row.item.isFolder ? name.length : (name.deletingPathExtension as NSString).length
+            field.currentEditor()?.selectedRange = NSRange(location: 0, length: stem > 0 ? stem : name.length)
+        }
+    }
+
+    private func endRename(commit: Bool) {
+        guard let field = renameField, let row = renameRow else { return }
+        renameField = nil      // first, so the end-of-editing callback below does nothing
+        renameRow = nil
+        let text = field.stringValue
+        field.delegate = nil
+        field.removeFromSuperview()
+        window?.makeFirstResponder(self)
+        if commit {
+            MainActor.assumeIsolated { if !TreeStore.shared.rename(row, to: text) { NSSound.beep() } }
+        }
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        if selector == #selector(NSResponder.insertNewline(_:)) { endRename(commit: true); return true }
+        if selector == #selector(NSResponder.cancelOperation(_:)) { endRename(commit: false); return true }
+        return false
+    }
+
+    func controlTextDidEndEditing(_ obj: Notification) { endRename(commit: true) }   // clicked elsewhere, Tab
+
     override func keyDown(with event: NSEvent) {
+        if kind == .tree {
+            switch event.keyCode {
+            case 36, 76: beginRename()                                              // return, enter
+            case 53: MainActor.assumeIsolated { TreeStore.shared.selected = nil }   // esc
+            default: super.keyDown(with: event)
+            }
+            return
+        }
         guard kind == .powerpoint else { super.keyDown(with: event); return }
         let handled: Bool = MainActor.assumeIsolated {
             let store = FileStore.shared

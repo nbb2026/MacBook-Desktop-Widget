@@ -1,6 +1,7 @@
 // Folder Tree widget: a folder drawn as a left-to-right tree. The root's contents are the first column;
 // clicking a folder branches its contents out in the next column to the right, with connector lines. When the
 // tree gets deeper than three columns the view slides right and a back chip appears in the top-left corner.
+// Long columns scroll. Click an item and press Return to rename it in place (Esc cancels).
 // Choose the folder from the card's right-click menu (stored in UserDefaults as "tree.root").
 
 import SwiftUI
@@ -13,15 +14,22 @@ struct TreeItem: Identifiable, Equatable {
     var id: String { url.path }
 }
 
-/// One drawn row: an item, or the "+ N more" row that stands for the rest of a long folder.
+/// One drawn row.
 struct TreeRow: Identifiable {
     let id: String
     let rect: CGRect           // in card coordinates (top-left origin)
-    let item: TreeItem?        // nil for the "+ N more" row
+    let item: TreeItem
     let level: Int             // depth below the root (0 = the root's own children)
-    let more: Int              // > 0 for the "+ N more" row
     let onPath: Bool           // an expanded folder
     let parent: URL
+}
+
+/// One column on screen: where it is, which folder it lists and how far it can scroll.
+struct TreeColumn {
+    let minX: CGFloat
+    let maxX: CGFloat
+    let key: String            // the folder's path
+    let maxOffset: CGFloat     // 0 when everything fits
 }
 
 struct TreeLayout {
@@ -30,6 +38,8 @@ struct TreeLayout {
     var anchorIsRoot = true
     var rows: [TreeRow] = []
     var links: [(from: CGPoint, to: CGPoint, strong: Bool)] = []
+    var columns: [TreeColumn] = []
+    var bars: [CGRect] = []    // scroll indicators of the columns that scroll
 }
 
 @MainActor
@@ -38,11 +48,11 @@ final class TreeStore: ObservableObject {
     static let card = CGSize(width: 524, height: 344)
     static let columns = 3
     static let rowHeight: CGFloat = 18
-    static let maxRows = 17
 
     @Published var root: URL?
     @Published var path: [String] = []        // expanded folder names, from the root down
-    @Published var selectedFile: String?      // path of the file clicked last
+    @Published var selected: String?          // path of the item clicked last (file or folder)
+    @Published var scroll: [String: CGFloat] = [:]   // scroll offset of each long folder, by folder path
     @Published var tick = 0                   // bumps when folder contents are re-read
     private var cache: [String: [TreeItem]] = [:]
     private var loading: Set<String> = []
@@ -75,7 +85,8 @@ final class TreeStore: ObservableObject {
     func setRoot(_ url: URL?) {
         root = url
         path = []
-        selectedFile = nil
+        selected = nil
+        scroll = [:]
         d.set(url?.path, forKey: "tree.root")
         d.set(path, forKey: "tree.path")
         cache.removeAll()
@@ -163,29 +174,34 @@ final class TreeStore: ObservableObject {
         out.anchor = out.anchorIsRoot ? .zero : CGRect(x: pad, y: 8, width: 150, height: 18)
         var from = CGPoint(x: pad - 4, y: midY)
 
+        // Rows live between these two lines; a column taller than that scrolls, a shorter one is centred.
+        let topInset: CGFloat = out.anchorIsRoot ? 8 : 30, bottomInset: CGFloat = 8
+        let available = Self.card.height - topInset - bottomInset
+
         for col in 0..<Self.columns {
             let level = first + col
             guard level < levels, let folder = url(level: level) else { break }
             let all = children(of: folder)
-            let shown = all.count > Self.maxRows ? Array(all.prefix(Self.maxRows - 1)) : all
-            let extra = all.count - shown.count
-            let count = shown.count + (extra > 0 ? 1 : 0)
             let x = pad + lead + CGFloat(col) * (colW + gap)
-            let top = midY - CGFloat(count) * Self.rowHeight / 2
+            let content = CGFloat(all.count) * Self.rowHeight
+            let maxOffset = max(0, content - available)
+            let offset = min(max(0, scroll[folder.path] ?? 0), maxOffset)
+            let top = maxOffset > 0 ? topInset - offset : topInset + (available - content) / 2
+            out.columns.append(TreeColumn(minX: x - gap / 2, maxX: x + colW + gap / 2, key: folder.path, maxOffset: maxOffset))
+            if maxOffset > 0 {
+                let h = max(24, available * available / content)
+                out.bars.append(CGRect(x: x + colW + 2, y: topInset + (available - h) * offset / maxOffset, width: 2.5, height: h))
+            }
             let expanded = level < path.count ? path[level] : nil
             var next: CGPoint?
-            for (i, item) in shown.enumerated() {
+            for (i, item) in all.enumerated() {
                 let rect = CGRect(x: x, y: top + CGFloat(i) * Self.rowHeight, width: colW, height: Self.rowHeight)
                 let on = item.isFolder && item.name == expanded
-                out.rows.append(TreeRow(id: item.id, rect: rect, item: item, level: level, more: 0, onPath: on, parent: folder))
+                // The branch to the next column leaves from the expanded folder, or from the edge it scrolled past.
+                if on { next = CGPoint(x: rect.maxX, y: min(max(rect.midY, topInset), topInset + available)) }
+                guard rect.midY >= topInset - 1, rect.midY <= topInset + available + 1 else { continue }   // scrolled out
+                out.rows.append(TreeRow(id: item.id, rect: rect, item: item, level: level, onPath: on, parent: folder))
                 out.links.append((from, CGPoint(x: rect.minX, y: rect.midY), on))
-                if on { next = CGPoint(x: rect.maxX, y: rect.midY) }
-            }
-            if extra > 0 {
-                let rect = CGRect(x: x, y: top + CGFloat(shown.count) * Self.rowHeight, width: colW, height: Self.rowHeight)
-                out.rows.append(TreeRow(id: folder.path + "/+more", rect: rect, item: nil, level: level, more: extra,
-                                        onPath: false, parent: folder))
-                out.links.append((from, CGPoint(x: rect.minX, y: rect.midY), false))
             }
             guard let n = next else { break }
             from = n
@@ -193,19 +209,59 @@ final class TreeStore: ObservableObject {
         return out
     }
 
-    /// A click at `p` (card coordinates). One click expands or collapses a folder, or selects a file;
-    /// a double-click opens the item. The left node steps back up when the tree has slid right.
+    /// Scroll the column under `p` (card coordinates) by `dy` points.
+    func scrollBy(_ dy: CGFloat, at p: CGPoint) {
+        guard let col = layout().columns.first(where: { p.x >= $0.minX && p.x < $0.maxX }), col.maxOffset > 0 else { return }
+        let now = min(max(0, scroll[col.key] ?? 0), col.maxOffset)
+        let new = min(max(0, now - dy), col.maxOffset)
+        if new != now { scroll[col.key] = new }
+    }
+
+    /// The row of the selected item, if it is on screen (used to place the rename field).
+    func selectedRow() -> TreeRow? {
+        guard let selected else { return nil }
+        return layout().rows.first { $0.id == selected }
+    }
+
+    /// Rename a file or folder in place. Returns false (and changes nothing) if the name is not usable.
+    func rename(_ row: TreeRow, to raw: String) -> Bool {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let old = row.item
+        if name == old.name { return true }
+        guard !name.isEmpty, !name.hasPrefix("."), !name.contains("/"), !name.contains(":") else { return false }
+        let target = row.parent.appendingPathComponent(name)
+        // A change of letter case only is fine; any other existing name is not.
+        if FileManager.default.fileExists(atPath: target.path), name.lowercased() != old.name.lowercased() { return false }
+        do { try FileManager.default.moveItem(at: old.url, to: target) } catch {
+            Store.log("tree: rename failed: \(error.localizedDescription)")
+            return false
+        }
+        if row.onPath, row.level < path.count { var p = path; p[row.level] = name; setPath(p) }
+        // Show the new name at once; the background re-read then confirms it.
+        if var list = cache[row.parent.path], let i = list.firstIndex(where: { $0.id == old.id }) {
+            list[i] = TreeItem(name: name, url: target, isFolder: old.isFolder)
+            cache[row.parent.path] = list.sorted {
+                $0.isFolder != $1.isFolder ? $0.isFolder : $0.name.localizedStandardCompare($1.name) == .orderedAscending
+            }
+        }
+        if let moved = scroll.removeValue(forKey: old.url.path) { scroll[target.path] = moved }
+        selected = target.path
+        tick += 1
+        reload()
+        return true
+    }
+
+    /// A click at `p` (card coordinates). One click selects the item and, for a folder, expands or collapses
+    /// it; a double-click opens it. The back chip steps up when the tree has slid right.
     func click(at p: CGPoint, count: Int) {
         let l = layout()
         if !l.anchorIsRoot, l.anchor.contains(p) { setPath(Array(path.dropLast())); return }
-        guard let row = l.rows.first(where: { $0.rect.contains(p) }) else { return }
-        guard let item = row.item else { NSWorkspace.shared.open(row.parent); return }
+        guard let row = l.rows.first(where: { $0.rect.contains(p) }) else { selected = nil; return }
+        let item = row.item
         if count >= 2 { NSWorkspace.shared.open(item.url); return }
+        selected = item.id
         if item.isFolder {
-            selectedFile = nil
             setPath(row.onPath ? Array(path.prefix(row.level)) : Array(path.prefix(row.level)) + [item.name])
-        } else {
-            selectedFile = item.id
         }
     }
 
@@ -223,37 +279,31 @@ struct TreeRowView: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            if let item = row.item {
-                if item.isFolder {
-                    Image(systemName: row.onPath ? "folder.fill" : "folder")
-                        .font(.system(size: 10)).foregroundStyle(Color.accentColor).frame(width: 14)
-                } else {
-                    Image(nsImage: NSWorkspace.shared.icon(forFile: item.url.path))
-                        .resizable().frame(width: 13, height: 13).frame(width: 14)
-                }
-                Text(item.name)
-                    .font(.system(size: 11, weight: row.onPath ? .semibold : .regular))
-                    .lineLimit(1).truncationMode(.middle)
-                Spacer(minLength: 0)
-                if item.isFolder {
-                    Image(systemName: "chevron.right").font(.system(size: 7, weight: .bold))
-                        .foregroundStyle(row.onPath ? Color.accentColor : Color.secondary.opacity(0.6))
-                }
+            let item = row.item
+            if item.isFolder {
+                Image(systemName: row.onPath ? "folder.fill" : "folder")
+                    .font(.system(size: 10)).foregroundStyle(Color.accentColor).frame(width: 14)
             } else {
-                Text("+ \(row.more) more…").font(.system(size: 10)).foregroundStyle(.secondary).padding(.leading, 18)
-                Spacer(minLength: 0)
+                Image(nsImage: NSWorkspace.shared.icon(forFile: item.url.path))
+                    .resizable().frame(width: 13, height: 13).frame(width: 14)
+            }
+            Text(item.name)
+                .font(.system(size: 11, weight: row.onPath ? .semibold : .regular))
+                .lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 0)
+            if item.isFolder {
+                Image(systemName: "chevron.right").font(.system(size: 7, weight: .bold))
+                    .foregroundStyle(row.onPath ? Color.accentColor : Color.secondary.opacity(0.6))
             }
         }
         .padding(.horizontal, 5)
         .frame(width: row.rect.width, height: row.rect.height - 2)
         .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
-            .fill(row.onPath || selected ? Color.accentColor.opacity(0.15) : Color.clear))
+            .fill(selected ? Color.accentColor.opacity(0.28) : (row.onPath ? Color.accentColor.opacity(0.13) : Color.clear)))
         .frame(width: row.rect.width, height: row.rect.height)
         .contextMenu {
-            if let item = row.item {
-                Button("Open") { NSWorkspace.shared.open(item.url) }
-                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([item.url]) }
-            }
+            Button("Open") { NSWorkspace.shared.open(row.item.url) }
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([row.item.url]) }
         }
     }
 }
@@ -306,8 +356,13 @@ struct FolderTreeWidgetView: View {
                 }
 
                 ForEach(l.rows) { row in
-                    TreeRowView(row: row, selected: row.item?.id == store.selectedFile)
+                    TreeRowView(row: row, selected: row.id == store.selected)
                         .offset(x: row.rect.minX, y: row.rect.minY)
+                }
+                ForEach(Array(l.bars.enumerated()), id: \.offset) { _, bar in
+                    Capsule().fill(Color.primary.opacity(0.18))
+                        .frame(width: bar.width, height: bar.height)
+                        .offset(x: bar.minX, y: bar.minY)
                 }
             }
         }

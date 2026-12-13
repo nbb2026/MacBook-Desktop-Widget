@@ -150,6 +150,17 @@ final class WidgetHostingView: NSHostingView<AnyView>, NSTextFieldDelegate {
 
     func controlTextDidEndEditing(_ obj: Notification) { endRename(commit: true) }   // clicked elsewhere, Tab
 
+    // ⌥⌘C copies the selected item's path (the folder shown, if nothing is selected), as in Finder.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if kind == .tree, renameField == nil, window?.isKeyWindow == true, event.type == .keyDown,
+           event.keyCode == 8, mods == [.command, .option] {
+            MainActor.assumeIsolated { TreeStore.shared.copyPath() }
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
     override func keyDown(with event: NSEvent) {
         if kind == .tree {
             switch event.keyCode {

@@ -1,7 +1,7 @@
 // Folder Tree widget: a folder drawn as a left-to-right tree. The root's contents are the first column;
 // clicking a folder branches its contents out in the next column to the right, with connector lines. When the
 // tree gets deeper than three columns the view slides right and a back chip appears in the top-left corner.
-// Long columns scroll. Click an item and press Return to rename it in place (Esc cancels).
+// Long columns scroll. Click an item and press Return to rename it in place (Esc cancels), or ⌥⌘C to copy its path.
 // Choose the folder from the card's right-click menu (stored in UserDefaults as "tree.root").
 
 import SwiftUI
@@ -217,6 +217,13 @@ final class TreeStore: ObservableObject {
         if new != now { scroll[col.key] = new }
     }
 
+    /// Put a path on the clipboard: the given one, else the selected item's, else the root folder's.
+    func copyPath(_ given: String? = nil) {
+        guard let p = given ?? selected ?? root?.path else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(p, forType: .string)
+    }
+
     /// The row of the selected item, if it is on screen (used to place the rename field).
     func selectedRow() -> TreeRow? {
         guard let selected else { return nil }
@@ -304,6 +311,7 @@ struct TreeRowView: View {
         .contextMenu {
             Button("Open") { NSWorkspace.shared.open(row.item.url) }
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([row.item.url]) }
+            Button("Copy path") { TreeStore.shared.copyPath(row.item.url.path) }
         }
     }
 }

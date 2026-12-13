@@ -62,9 +62,17 @@ final class WidgetHostingView: NSHostingView<AnyView>, NSTextFieldDelegate {
         let start = NSEvent.mouseLocation
         while let next = win.nextEvent(matching: [.leftMouseUp, .leftMouseDragged]) {
             if next.type == .leftMouseUp {
-                guard kind != .genshin, kind != .sim else { return }
                 var p = convert(event.locationInWindow, from: nil)
                 if !isFlipped { p.y = bounds.height - p.y }
+                if kind == .genshin || kind == .sim {   // the only clickable thing is the update button
+                    let sim = kind == .sim
+                    MainActor.assumeIsolated {
+                        let frame = sim ? SimStore.shared.frames["refresh"] : GenshinStore.shared.frames["refresh"]
+                        guard frame?.insetBy(dx: -5, dy: -5).contains(p) == true else { return }
+                        if sim { SimStore.shared.refresh() } else { GenshinStore.shared.refresh() }
+                    }
+                    return
+                }
                 if kind == .tree {   // card coordinates: the card is inset 8pt in the window
                     let q = CGPoint(x: p.x - 8, y: p.y - 8), clicks = event.clickCount
                     MainActor.assumeIsolated { TreeStore.shared.click(at: q, count: clicks) }
@@ -362,6 +370,27 @@ struct WidgetToggles: View {
 
 /// A pill-shaped button for a card. The hosting view handles left clicks itself (so a card can be dragged),
 /// so the button only reports its frame under `id` through RowFramesKey; the click is hit-tested there.
+/// Small round "update now" button for a card header. Reports its frame under `id` like CardButton;
+/// shows "Updating…" beside it while a fetch is running.
+struct RefreshChip: View {
+    var id = "refresh"
+    let busy: Bool
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "arrow.clockwise")
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(busy ? Color.secondary.opacity(0.5) : Color.primary.opacity(0.75))
+                .frame(width: 20, height: 20)
+                .background(Circle().fill(Color.primary.opacity(0.08)))
+                .background(GeometryReader { g in
+                    Color.clear.preference(key: RowFramesKey.self, value: [id: g.frame(in: .global)])
+                })
+            if busy { Text("Updating…").font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary) }
+        }
+    }
+}
+
 struct CardButton: View {
     let id: String
     let title: String

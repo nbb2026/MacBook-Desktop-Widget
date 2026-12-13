@@ -29,7 +29,8 @@ final class GenshinStore: ObservableObject {
     @Published var status = GenshinStatus()
     @Published var error: String?
     private var timer: Timer?
-    private var busy = false
+    @Published var busy = false           // a fetch is running
+    var frames: [String: CGRect] = [:]    // button frames in the widget, for click hit-testing
     private var lastTry = Date.distantPast
     private let d = UserDefaults.standard
 
@@ -252,8 +253,10 @@ struct GenshinWidgetView: View {
                 HStack(spacing: 5) {
                     Image(systemName: "sparkles").foregroundStyle(Color(red: 0.85, green: 0.47, blue: 0.34))
                     Text("Genshin").font(.system(size: 14, weight: .bold))
+                    RefreshChip(busy: store.busy).padding(.leading, 3)
                     Spacer()
-                    if let err = store.error {
+                    if store.busy {
+                    } else if let err = store.error {
                         Text(err).font(.system(size: 9, weight: .semibold)).foregroundStyle(.orange).lineLimit(1)
                     }
                 }
@@ -299,6 +302,9 @@ struct GenshinWidgetView: View {
             .frame(width: 344, height: 164, alignment: .topLeading)
             .background(CardBackground())
             .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .onPreferenceChange(RowFramesKey.self) { frames in
+                MainActor.assumeIsolated { store.frames = frames }
+            }
             .contextMenu {
                 Button("Refresh") { store.refresh() }
                 Button("Move under Claude") { WidgetManager.shared.placeDefault(.genshin) }

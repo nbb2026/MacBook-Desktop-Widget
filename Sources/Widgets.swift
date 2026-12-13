@@ -20,7 +20,7 @@ enum WidgetKind: String, CaseIterable, Identifiable {
         switch self {
         case .powerpoint: return NSSize(width: 540, height: 360)
         case .genshin: return NSSize(width: 360, height: 180)
-        case .tree: return NSSize(width: 720, height: 360)
+        case .tree: return NSSize(width: 540, height: 360)
         default: return NSSize(width: 540, height: 180)
         }
     }

@@ -1,6 +1,6 @@
-// Folder Tree widget: a folder drawn as a left-to-right tree. The root sits on the left; clicking a folder
-// branches its contents out in the next column to the right, with connector lines. When the tree gets deeper
-// than three columns the view slides right and the left node becomes the way back.
+// Folder Tree widget: a folder drawn as a left-to-right tree. The root's contents are the first column;
+// clicking a folder branches its contents out in the next column to the right, with connector lines. When the
+// tree gets deeper than three columns the view slides right and a back chip appears in the top-left corner.
 // Choose the folder from the card's right-click menu (stored in UserDefaults as "tree.root").
 
 import SwiftUI
@@ -35,7 +35,7 @@ struct TreeLayout {
 @MainActor
 final class TreeStore: ObservableObject {
     static let shared = TreeStore()
-    static let card = CGSize(width: 704, height: 344)
+    static let card = CGSize(width: 524, height: 344)
     static let columns = 3
     static let rowHeight: CGFloat = 18
     static let maxRows = 17
@@ -132,7 +132,7 @@ final class TreeStore: ObservableObject {
         return u
     }
 
-    /// Geometry for the whole card: the node on the left, up to three columns of rows, and the connector lines.
+    /// Geometry for the whole card: up to three columns of rows, the connector lines and the back chip.
     func layout() -> TreeLayout {
         var out = TreeLayout()
         guard let root else { return out }
@@ -151,15 +151,17 @@ final class TreeStore: ObservableObject {
 
         let levels = path.count + 1                         // columns that exist
         let first = max(0, levels - Self.columns)           // level shown in the first column
-        let pad: CGFloat = 12, anchorW: CGFloat = 104, gap: CGFloat = 24
-        let colW = (Self.card.width - pad * 2 - anchorW - gap * CGFloat(Self.columns)) / CGFloat(Self.columns)
+        // No root node: the first column fans out from a point at the left edge.
+        let pad: CGFloat = 12, lead: CGFloat = 18, gap: CGFloat = 20
+        let colW = (Self.card.width - pad * 2 - lead - gap * CGFloat(Self.columns - 1)) / CGFloat(Self.columns)
         let midY = Self.card.height / 2
 
         let anchorURL = url(level: first) ?? root
         out.anchorIsRoot = first == 0
         out.anchorName = anchorURL.lastPathComponent
-        out.anchor = CGRect(x: pad, y: midY - 22, width: anchorW, height: 44)
-        var from = CGPoint(x: out.anchor.maxX, y: midY)
+        // When the tree has slid right, a small "back" chip sits in the top-left corner.
+        out.anchor = out.anchorIsRoot ? .zero : CGRect(x: pad, y: 8, width: 150, height: 18)
+        var from = CGPoint(x: pad - 4, y: midY)
 
         for col in 0..<Self.columns {
             let level = first + col
@@ -168,7 +170,7 @@ final class TreeStore: ObservableObject {
             let shown = all.count > Self.maxRows ? Array(all.prefix(Self.maxRows - 1)) : all
             let extra = all.count - shown.count
             let count = shown.count + (extra > 0 ? 1 : 0)
-            let x = pad + anchorW + gap + CGFloat(col) * (colW + gap)
+            let x = pad + lead + CGFloat(col) * (colW + gap)
             let top = midY - CGFloat(count) * Self.rowHeight / 2
             let expanded = level < path.count ? path[level] : nil
             var next: CGPoint?
@@ -195,11 +197,7 @@ final class TreeStore: ObservableObject {
     /// a double-click opens the item. The left node steps back up when the tree has slid right.
     func click(at p: CGPoint, count: Int) {
         let l = layout()
-        if l.anchor.contains(p) {
-            if count >= 2, let u = url(level: max(0, path.count + 1 - Self.columns)) { NSWorkspace.shared.open(u) }
-            else if !l.anchorIsRoot { setPath(Array(path.dropLast())) }
-            return
-        }
+        if !l.anchorIsRoot, l.anchor.contains(p) { setPath(Array(path.dropLast())); return }
         guard let row = l.rows.first(where: { $0.rect.contains(p) }) else { return }
         guard let item = row.item else { NSWorkspace.shared.open(row.parent); return }
         if count >= 2 { NSWorkspace.shared.open(item.url); return }
@@ -260,7 +258,7 @@ struct TreeRowView: View {
     }
 }
 
-// Four cells wide, two tall: 704×344 card, inset 8pt in a 720×360 window.
+// Same size as the Recent Files card: 524×344, inset 8pt in a 540×360 window.
 struct FolderTreeWidgetView: View {
     @ObservedObject var store: TreeStore
 
@@ -293,17 +291,19 @@ struct FolderTreeWidgetView: View {
                 .frame(width: TreeStore.card.width, height: TreeStore.card.height)
                 .allowsHitTesting(false)
 
-                // The node on the left: the root, or the folder to step back to.
-                VStack(spacing: 2) {
-                    Image(systemName: l.anchorIsRoot ? "folder.fill" : "chevron.left.circle.fill")
-                        .font(.system(size: 13)).foregroundStyle(Color(red: 0.85, green: 0.47, blue: 0.34))
-                    Text(l.anchorName).font(.system(size: 11, weight: .bold))
-                        .lineLimit(1).truncationMode(.middle)
+                // Back chip, only while the tree has slid right past the root.
+                if !l.anchorIsRoot {
+                    HStack(spacing: 3) {
+                        Image(systemName: "chevron.left").font(.system(size: 8, weight: .bold))
+                        Text(l.anchorName).font(.system(size: 10, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 7)
+                    .frame(height: l.anchor.height)
+                    .background(Capsule().fill(Color.primary.opacity(0.07)))
+                    .frame(width: l.anchor.width, alignment: .leading)
+                    .offset(x: l.anchor.minX, y: l.anchor.minY)
                 }
-                .padding(.horizontal, 6)
-                .frame(width: l.anchor.width, height: l.anchor.height)
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.06)))
-                .offset(x: l.anchor.minX, y: l.anchor.minY)
 
                 ForEach(l.rows) { row in
                     TreeRowView(row: row, selected: row.item?.id == store.selectedFile)

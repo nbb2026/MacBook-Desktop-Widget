@@ -1,5 +1,6 @@
 // Recent Files widget: recently opened PowerPoint files (left column) and PDFs (right column).
-// Click selects, double-click opens; after a click ↑/↓ move within a column, ←/→ switch column, Return opens.
+// Click selects, double-click opens, a click on the selected file or Return renames it in place (Return twice
+// opens); after a click ↑/↓ move within a column, ←/→ switch column.
 // Data comes from Spotlight's "last opened" date (kMDItemLastUsedDate).
 
 import SwiftUI
@@ -101,6 +102,30 @@ final class FileStore: ObservableObject {
 
     func open(_ path: String) {
         NSWorkspace.shared.open(URL(fileURLWithPath: path))
+    }
+
+    /// Rename a file, keeping its extension (`raw` is the name without it). False = the name was refused.
+    func rename(_ path: String, to raw: String) -> Bool {
+        let old = URL(fileURLWithPath: path)
+        let stem = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if stem == old.deletingPathExtension().lastPathComponent { return true }
+        guard !stem.isEmpty, !stem.hasPrefix("."), !stem.contains("/"), !stem.contains(":") else { return false }
+        let ext = old.pathExtension
+        let target = old.deletingLastPathComponent().appendingPathComponent(ext.isEmpty ? stem : stem + "." + ext)
+        // A change of letter case only is fine; any other existing name is not.
+        if FileManager.default.fileExists(atPath: target.path),
+           target.lastPathComponent.lowercased() != old.lastPathComponent.lowercased() { return false }
+        do { try FileManager.default.moveItem(at: old, to: target) } catch {
+            Store.log("[Recent Files] rename failed: \(error.localizedDescription)")
+            return false
+        }
+        // Show the new name at once; Spotlight catches up on a later refresh.
+        func renamed(_ list: [RecentFile]) -> [RecentFile] {
+            list.map { $0.id == path ? RecentFile(id: target.path, name: stem, folder: $0.folder, lastUsed: $0.lastUsed) : $0 }
+        }
+        decks = renamed(decks); pdfs = renamed(pdfs)
+        selected = target.path
+        return true
     }
 
     // MARK: Keyboard

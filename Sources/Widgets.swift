@@ -39,13 +39,18 @@ final class WidgetWindow: NSWindow {
 }
 
 // Left-drag (more than 4pt) moves the widget, then it snaps to the grid. For the Recent Files widget a click
-// selects a row, a double-click opens it, and the arrow keys / Return / Esc work once it has been clicked.
+// selects a row, a double-click opens it, a click on the selected row or Return renames it (Return twice opens),
+// and the arrow keys / Esc work once it has been clicked.
 // The Folder Tree widget also takes the scroll wheel, and Return to rename the selected item.
 // Right-click goes to SwiftUI for the context menus.
 final class WidgetHostingView: NSHostingView<AnyView>, NSTextFieldDelegate {
     var kind: WidgetKind = .claude
-    private var renameField: NSTextField?      // Folder Tree: the inline rename box
-    private var renameRow: TreeRow?
+    private var renameField: NSTextField?      // Folder Tree and Recent Files: the inline rename box
+    private var renameOriginal = ""
+    private var renameStarted = Date.distantPast
+    private var renameCommit: ((String) -> Bool)?   // false = the name was refused
+    private var renameOpen: (() -> Void)?           // a second Return straight after the first opens the item
+    private var pendingRename: DispatchWorkItem?    // Recent Files: a click on the selected row, unless it becomes a double-click
 
     override var mouseDownCanMoveWindow: Bool { true }
     override var acceptsFirstResponder: Bool { kind == .powerpoint || kind == .tree || kind == .claude }
@@ -53,6 +58,7 @@ final class WidgetHostingView: NSHostingView<AnyView>, NSTextFieldDelegate {
 
     override func mouseDown(with event: NSEvent) {
         guard let win = window else { return }
+        pendingRename?.cancel()
         endRename(commit: true)
         if kind == .powerpoint || kind == .tree || kind == .claude {
             NSApp.activate(ignoringOtherApps: true)
@@ -87,10 +93,22 @@ final class WidgetHostingView: NSHostingView<AnyView>, NSTextFieldDelegate {
                     }
                     return
                 }
+                let clicks = event.clickCount
                 MainActor.assumeIsolated {
-                    let hit = FileStore.shared.rowFrames.first(where: { $0.value.contains(p) })?.key
-                    FileStore.shared.selected = hit
-                    if let hit, event.clickCount >= 2 { FileStore.shared.open(hit) }
+                    let store = FileStore.shared
+                    let hit = store.rowFrames.first(where: { $0.value.contains(p) })?.key
+                    let was = store.selected
+                    store.selected = hit
+                    guard let hit else { return }
+                    if clicks >= 2 { store.open(hit); return }
+                    guard hit == was else { return }
+                    // A click on the row that is already selected renames it, as in Finder, unless a second
+                    // click follows in time to make it a double-click.
+                    let work = DispatchWorkItem { [weak self] in
+                        MainActor.assumeIsolated { if FileStore.shared.selected == hit { self?.beginFileRename() } }
+                    }
+                    pendingRename = work
+                    DispatchQueue.main.asyncAfter(deadline: .now() + NSEvent.doubleClickInterval, execute: work)
                 }
                 return
             }
@@ -119,47 +137,81 @@ final class WidgetHostingView: NSHostingView<AnyView>, NSTextFieldDelegate {
         MainActor.assumeIsolated { TreeStore.shared.scrollBy(dy, at: CGPoint(x: p.x - 8, y: p.y - 8)) }
     }
 
-    /// Put a text field over the selected row, with the name (minus its extension) selected, as Finder does.
+    /// Folder Tree: a text field over the selected row, with the name (minus its extension) selected, as Finder does.
     private func beginRename() {
         MainActor.assumeIsolated {
             guard renameField == nil, let row = TreeStore.shared.selectedRow() else { return }
             let h: CGFloat = 20
-            var frame = NSRect(x: 8 + row.rect.minX + 21, y: 8 + row.rect.midY - h / 2, width: row.rect.width - 22, height: h)
-            if !isFlipped { frame.origin.y = bounds.height - frame.maxY }
-            let field = NSTextField(frame: frame)
-            field.stringValue = row.item.name
-            field.font = .systemFont(ofSize: 11)
-            field.isBezeled = true
-            field.bezelStyle = .squareBezel
-            field.focusRingType = .exterior
-            field.cell?.isScrollable = true
-            field.cell?.wraps = false
-            field.delegate = self
-            addSubview(field)
-            renameField = field
-            renameRow = row
-            window?.makeFirstResponder(field)
+            let frame = NSRect(x: 8 + row.rect.minX + 21, y: 8 + row.rect.midY - h / 2, width: row.rect.width - 22, height: h)
             let name = row.item.name as NSString
             let stem = row.item.isFolder ? name.length : (name.deletingPathExtension as NSString).length
-            field.currentEditor()?.selectedRange = NSRange(location: 0, length: stem > 0 ? stem : name.length)
+            showRenameField(frame: frame, text: row.item.name, select: stem > 0 ? stem : name.length, size: 11,
+                            commit: { text in MainActor.assumeIsolated { TreeStore.shared.rename(row, to: text) } },
+                            open: { NSWorkspace.shared.open(row.item.url) })
         }
     }
 
+    /// Recent Files: a text field over the name of the selected file. The name is shown without its extension,
+    /// and the extension is kept.
+    private func beginFileRename() {
+        MainActor.assumeIsolated {
+            let store = FileStore.shared
+            guard renameField == nil, let id = store.selected, let row = store.rowFrames[id],
+                  let file = (store.decks + store.pdfs).first(where: { $0.id == id }) else { return }
+            let frame = NSRect(x: row.minX + 34, y: row.minY + 1, width: row.width - 34 - 52, height: 20)
+            showRenameField(frame: frame, text: file.name, select: (file.name as NSString).length, size: 12,
+                            commit: { text in MainActor.assumeIsolated { FileStore.shared.rename(id, to: text) } },
+                            open: { MainActor.assumeIsolated { FileStore.shared.open(FileStore.shared.selected ?? id) } })
+        }
+    }
+
+    /// `frame` is in this view's coordinates with the origin at the top left.
+    private func showRenameField(frame topLeft: NSRect, text: String, select: Int, size: CGFloat,
+                                 commit: @escaping (String) -> Bool, open: @escaping () -> Void) {
+        var frame = topLeft
+        if !isFlipped { frame.origin.y = bounds.height - frame.maxY }
+        let field = NSTextField(frame: frame)
+        field.stringValue = text
+        field.font = .systemFont(ofSize: size)
+        field.isBezeled = true
+        field.bezelStyle = .squareBezel
+        field.focusRingType = .exterior
+        field.cell?.isScrollable = true
+        field.cell?.wraps = false
+        field.delegate = self
+        addSubview(field)
+        renameField = field
+        renameOriginal = text
+        renameStarted = Date()
+        renameCommit = commit
+        renameOpen = open
+        window?.makeFirstResponder(field)
+        field.currentEditor()?.selectedRange = NSRange(location: 0, length: select)
+    }
+
     private func endRename(commit: Bool) {
-        guard let field = renameField, let row = renameRow else { return }
+        guard let field = renameField else { return }
+        let save = renameCommit
         renameField = nil      // first, so the end-of-editing callback below does nothing
-        renameRow = nil
+        renameCommit = nil
+        renameOpen = nil
         let text = field.stringValue
         field.delegate = nil
         field.removeFromSuperview()
         window?.makeFirstResponder(self)
-        if commit {
-            MainActor.assumeIsolated { if !TreeStore.shared.rename(row, to: text) { NSSound.beep() } }
-        }
+        if commit, save?(text) == false { NSSound.beep() }
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        if selector == #selector(NSResponder.insertNewline(_:)) { endRename(commit: true); return true }
+        if selector == #selector(NSResponder.insertNewline(_:)) {
+            // Return twice in a row (the name untouched): open the item instead of renaming it.
+            if let field = renameField, field.stringValue == renameOriginal, let open = renameOpen,
+               Date().timeIntervalSince(renameStarted) < 0.6 {
+                endRename(commit: false)
+                open()
+            } else { endRename(commit: true) }
+            return true
+        }
         if selector == #selector(NSResponder.cancelOperation(_:)) { endRename(commit: false); return true }
         return false
     }
@@ -178,6 +230,7 @@ final class WidgetHostingView: NSHostingView<AnyView>, NSTextFieldDelegate {
     }
 
     override func keyDown(with event: NSEvent) {
+        pendingRename?.cancel()
         if kind == .tree {
             switch event.keyCode {
             case 36, 76: beginRename()                                              // return, enter
@@ -208,8 +261,8 @@ final class WidgetHostingView: NSHostingView<AnyView>, NSTextFieldDelegate {
             case 126: store.moveSelection(.up); return true
             case 123: store.moveSelection(.left); return true
             case 124: store.moveSelection(.right); return true
-            case 36, 76:   // return, enter
-                if let sel = store.selected { store.open(sel) }; return true
+            case 36, 76:   // return, enter: rename (a second Return straight after opens)
+                DispatchQueue.main.async { [weak self] in self?.beginFileRename() }; return true
             case 53:   // esc
                 store.selected = nil; return true
             default: return false

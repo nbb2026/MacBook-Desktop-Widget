@@ -262,8 +262,9 @@ final class WidgetManager: ObservableObject {
         w.backgroundColor = .clear
         w.hasShadow = false
         // Same layer as the system desktop widgets: above wallpaper and icons, below app windows, on every Space.
+        // Not `.stationary`: a stationary window stays on screen in Mission Control, where the system widgets hide.
         w.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
-        w.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+        w.collectionBehavior = [.canJoinAllSpaces, .ignoresCycle]
         windows[kind] = w
         let name = "Widget.\(kind.rawValue)"
         let restored = w.setFrameUsingName(name)

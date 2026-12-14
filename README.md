@@ -37,7 +37,7 @@ To start it at login: **System Settings → General → Login Items → +** and 
 - **Recent Files**: click to select, double-click to open; after a click, ↑/↓ move the selection, ←/→ switch between the PowerPoint and PDF columns, Return opens, Esc clears. Right-click a row for Open / Show in Finder.
 - **Folder Tree**: right-click → **Choose folder…** to pick the folder. Click a folder to branch it out (click again to fold it), double-click anything to open it. Long columns scroll. Click an item and press Return to rename it in place, as in Finder (Esc cancels). ⌥⌘C copies the selected item's path. The arrow keys move the selection: ↑/↓ within a column, → into a folder, ← back out. Deeper than three levels, the tree slides right and a back button appears in the corner.
 - **Simulation**: tell it the project folder on the PC with `defaults write io.github.nbb2026.macbookdesktopwidget sim.root 'D:/my project'` (forward slashes; it uses the same ssh host as the Genshin card; `sim.host` overrides it). The folder layout it reads is described at the top of `Sources/Simulation.swift`.
-- **Genshin and Simulation**: the round ↻ button beside the title fetches the status from the PC now.
+- **Genshin and Simulation**: the round ↻ button beside the title fetches the status from the PC now. The Folder Tree card has one in its top-left corner that re-reads the folders.
 - **Right-click a card**: refresh, move back to its default spot, hide the widget, quit.
 - **Show a hidden widget**: menu bar item → widgets button, or simply open the app again.
 - Like system widgets, the cards are behind app windows; click the wallpaper to show the desktop.

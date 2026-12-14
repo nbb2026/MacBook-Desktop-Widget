@@ -55,6 +55,8 @@ final class TreeStore: ObservableObject {
     @Published var selected: String?          // path of the item clicked last (file or folder)
     @Published var scroll: [String: CGFloat] = [:]   // scroll offset of each long folder, by folder path
     @Published var tick = 0                   // bumps when folder contents are re-read
+    @Published var refreshing = false         // a moment after the refresh button was clicked: the button dims
+    static let refreshRect = CGRect(x: 8, y: 7, width: 18, height: 18)   // refresh button, top-left corner
     private var cache: [String: [TreeItem]] = [:]
     private var loading: Set<String> = []
     private var timer: Timer?
@@ -144,6 +146,13 @@ final class TreeStore: ObservableObject {
         return u
     }
 
+    /// The refresh button: re-read the folders now, and dim the button briefly so the click shows.
+    func refreshNow() {
+        reload()
+        refreshing = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { MainActor.assumeIsolated { self.refreshing = false } }
+    }
+
     /// Geometry for the whole card: up to three columns of rows, the connector lines and the back chip.
     func layout() -> TreeLayout {
         var out = TreeLayout()
@@ -171,8 +180,8 @@ final class TreeStore: ObservableObject {
         let anchorURL = url(level: first) ?? root
         out.anchorIsRoot = first == 0
         out.anchorName = anchorURL.lastPathComponent
-        // When the tree has slid right, a small "back" chip sits in the top-left corner.
-        out.anchor = out.anchorIsRoot ? .zero : CGRect(x: pad, y: 8, width: 150, height: 18)
+        // When the tree has slid right, a small "back" chip sits in the top-left corner, after the refresh button.
+        out.anchor = out.anchorIsRoot ? .zero : CGRect(x: Self.refreshRect.maxX + 6, y: 7, width: 150, height: 18)
         var from = CGPoint(x: pad - 4, y: midY)
 
         // Rows live between these two lines; a column taller than that scrolls, a shorter one is centred.
@@ -317,6 +326,7 @@ final class TreeStore: ObservableObject {
     /// it; a double-click opens it. The back chip steps up when the tree has slid right.
     func click(at p: CGPoint, count: Int) {
         let l = layout()
+        if root != nil, Self.refreshRect.insetBy(dx: -4, dy: -4).contains(p) { refreshNow(); return }
         if !l.anchorIsRoot, l.anchor.contains(p) { setPath(Array(path.dropLast())); return }
         guard let row = l.rows.first(where: { $0.rect.contains(p) }) else { selected = nil; return }
         let item = row.item
@@ -417,6 +427,14 @@ struct FolderTreeWidgetView: View {
                     .frame(width: l.anchor.width, alignment: .leading)
                     .offset(x: l.anchor.minX, y: l.anchor.minY)
                 }
+
+                // Refresh button, top-left corner.
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(store.refreshing ? Color.secondary.opacity(0.4) : Color.primary.opacity(0.75))
+                    .frame(width: TreeStore.refreshRect.width, height: TreeStore.refreshRect.height)
+                    .background(Circle().fill(Color.primary.opacity(0.08)))
+                    .offset(x: TreeStore.refreshRect.minX, y: TreeStore.refreshRect.minY)
 
                 ForEach(l.rows) { row in
                     TreeRowView(row: row, selected: row.id == store.selected)

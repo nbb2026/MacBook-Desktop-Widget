@@ -1,8 +1,10 @@
 // Simulation widget: progress of a batch of Monte-Carlo runs on a Windows PC, read over ssh.
 // It expects this layout in the project folder: a launcher log `_remote\run_*.log` with lines such as
 // "java <run> started", "python <run> done in 12.3 min", "pause until <time>", "resume", "all done";
-// finished runs in `results\<newest>\java_v4\V4\*.map` and `results\<newest>\python_v5\maps\*.json`;
+// finished runs in `results\<job>\java_v4\V4\*.map` and `results\<job>\python_v5\maps\*.json` or `results\<job>\maps\*.json`;
 // the Java run's own progress lines ("<run> step 582/50000 ... t=60s") in `java_v4\<run>.out`.
+// Java and Python may belong to different jobs: each engine reads the results folder it wrote to last, and its
+// number of runs from `batches\<that folder's name>.json` (Java: from the launcher's "java 5/12" lines first).
 // Settings (UserDefaults): `sim.root` = the project folder on the PC (required, ASCII path, written with forward slashes: D:/my project),
 // `sim.host` = ssh alias (default: the Genshin card's host, else "winpc").
 
@@ -11,6 +13,7 @@ import AppKit
 
 struct SimEngine {
     var done = 0
+    var total = 0               // runs of this engine's job
     var running = false
     var run: String?            // the run in progress
     var started: Date?          // PC clock
@@ -45,13 +48,13 @@ struct SimStatus {
     }
 
     func fraction(_ e: SimEngine, _ now: Date) -> Double {
-        guard total > 0 else { return 0 }
-        return min(1, (Double(e.done) + (currentFraction(e, now) ?? 0)) / Double(total))
+        guard e.total > 0 else { return 0 }
+        return min(1, (Double(e.done) + (currentFraction(e, now) ?? 0)) / Double(e.total))
     }
 
     /// Seconds of computing left for one engine, nil while there is nothing to measure it from.
     func remaining(_ e: SimEngine, _ now: Date) -> Double? {
-        let left = max(0, total - e.done)
+        let left = max(0, e.total - e.done)
         if left == 0 { return 0 }
         var per = e.perRun
         var current: Double?
@@ -102,18 +105,30 @@ final class SimStore: ObservableObject {
     $ErrorActionPreference='SilentlyContinue'
     $r='__ROOT__'
     $o=[ordered]@{now=(Get-Date -Format s); ok=(Test-Path $r)}
-    $lf=Get-ChildItem "$r\_remote\run_*.log" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    $rd=@(Get-ChildItem "$r\results" -Directory)
+    $lf=Get-ChildItem "$r\_remote\run_*.log" | Where-Object {Select-String -Path $_.FullName -Pattern ' java \S+ started' -Quiet} | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if($lf){$o.log=@(Get-Content $lf.FullName -Tail 120 | ForEach-Object {"$_"})}
-    $res=Get-ChildItem "$r\results" -Directory | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if($res){
-      $o.batch=$res.Name
-      $o.jdone=@(Get-ChildItem "$($res.FullName)\java_v4\V4\*.map" | Where-Object {$_.Name -notmatch '_avg\.map$'}).Count
-      $o.pdone=@(Get-ChildItem "$($res.FullName)\python_v5\maps\*.json").Count
-      $jo=Get-ChildItem "$($res.FullName)\java_v4\*.out" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    $jr=$rd | Where-Object {Test-Path "$($_.FullName)\java_v4\V4"} | Sort-Object {(Get-Item "$($_.FullName)\java_v4\V4").LastWriteTime} -Descending | Select-Object -First 1
+    if($jr){
+      $o.batch=$jr.Name
+      $o.jdone=@(Get-ChildItem "$($jr.FullName)\java_v4\V4\*.map" | Where-Object {$_.Name -notmatch '_avg\.map$'}).Count
+      $jo=Get-ChildItem "$($jr.FullName)\java_v4\*.out" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
       if($jo){$o.jline="$(Get-Content $jo.FullName -Tail 1)"}
+      $jb="$r\batches\$($jr.Name).json"
+      if(Test-Path $jb){$o.jtotal=@((Get-Content $jb -Raw | ConvertFrom-Json).runs).Count}
+    }
+    $pm=@(foreach($x in $rd){foreach($m in "$($x.FullName)\maps","$($x.FullName)\python_v5\maps"){if(Test-Path $m){Get-Item $m}}}) | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if($pm){
+      $pd=$pm.Parent; if($pd.Name -eq 'python_v5'){$pd=$pd.Parent}
+      $o.pbatch=$pd.Name
+      $o.pdone=@(Get-ChildItem "$($pm.FullName)\*.json").Count
+      $pb="$r\batches\$($pd.Name).json"
+      if(Test-Path $pb){$o.ptotal=@((Get-Content $pb -Raw | ConvertFrom-Json).runs).Count}
     }
     $b=Get-ChildItem "$r\batches\*.json" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if($b){$o.total=@((Get-Content $b.FullName -Raw | ConvertFrom-Json).runs).Count}
+    $pp=Get-CimInstance Win32_Process | Where-Object {$_.CommandLine -match 'run_kmap_batch'} | Sort-Object CreationDate | Select-Object -First 1
+    if($pp){$o.pstart=$pp.CreationDate.ToString('s')}
     $o.procs=@(Get-CimInstance Win32_Process | Where-Object {$_.CommandLine -match 'RunV4|run_kmap_batch'} | ForEach-Object {($_.Name -replace '\.exe$','')+'|'+$_.CreationDate.ToString('s')})
     $g=& nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>$null | Select-Object -First 1
     if($g){$o.gpu="$g".Trim()}
@@ -199,6 +214,7 @@ final class SimStore: ObservableObject {
         s.pcNow = (o["now"] as? String).flatMap(f.date(from:)) ?? fetched
         s.batch = o["batch"] as? String ?? ""
         s.total = o["total"] as? Int ?? 0
+        var javaLogTotal: Int?
         s.java.done = o["jdone"] as? Int ?? 0
         s.python.done = o["pdone"] as? Int ?? 0
         s.gpu = (o["gpu"] as? String).flatMap { Int($0) }
@@ -223,8 +239,8 @@ final class SimStore: ObservableObject {
             if msg.hasPrefix("resume") { s.pausedUntil = nil }
             if msg.hasPrefix("stop ") { s.java.run = nil; s.python.run = nil }
             if msg.contains("all done") { finished = true } else if msg.hasPrefix("start") || msg.hasPrefix("night start") { finished = false }
-            if let r = msg.range(of: #"java (\d+)/(\d+)"#, options: .regularExpression), s.total == 0 {
-                s.total = Int(msg[r].split(separator: "/").last ?? "") ?? 0
+            if let r = msg.range(of: #"java (\d+)/(\d+)"#, options: .regularExpression) {
+                javaLogTotal = Int(msg[r].split(separator: "/").last ?? "")
             }
         }
         let procs = (o["procs"] as? [String] ?? []).map { $0.split(separator: "|").first.map(String.init) ?? "" }
@@ -232,6 +248,12 @@ final class SimStore: ObservableObject {
         s.python.running = procs.contains { $0.hasPrefix("python") }
         if !s.java.running { s.java.run = nil }
         if !s.python.running { s.python.run = nil }
+        s.java.total = javaLogTotal ?? o["jtotal"] as? Int ?? s.total
+        s.python.total = o["ptotal"] as? Int ?? s.total
+        // The batch program finishes maps in groups and logs no single run: measure a run from the maps finished since it started.
+        if s.python.running, s.python.run == nil, s.python.done > 0, let t0 = (o["pstart"] as? String).flatMap(f.date(from:)) {
+            s.python.perRun = max(1, s.pcNow.timeIntervalSince(t0)) / Double(s.python.done)
+        }
 
         // Java's own progress line: "<run> step 582/50000 T=0.49 t=60s".
         if s.java.running, let line = o["jline"] as? String, let run = s.java.run, line.hasPrefix(run + " "),
@@ -242,7 +264,7 @@ final class SimStore: ObservableObject {
         }
 
         if s.java.running || s.python.running { s.state = .running }
-        else if finished || (s.total > 0 && s.java.done >= s.total && s.python.done >= s.total) { s.state = .done }
+        else if finished || (s.java.total > 0 && s.python.total > 0 && s.java.done >= s.java.total && s.python.done >= s.python.total) { s.state = .done }
         else if let until = s.pausedUntil, until > s.pcNow { s.state = .paused }
         else { s.state = .stopped }
         return s
@@ -251,46 +273,38 @@ final class SimStore: ObservableObject {
 
 // MARK: - View
 
-struct SimEngineRow: View {
+/// One ring of the card, drawn like the usage rings of the Claude card: a value in the middle, a title and a
+/// second line under it. `fraction` nil = nothing to show (grey ring, "–").
+struct SimRing: View {
     let title: String
-    let engine: SimEngine
-    let status: SimStatus
-    let now: Date
+    let sub: String
+    let fraction: Double?
+    let color: Color
+    var diameter: CGFloat = 50
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(title).font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary).kerning(0.4)
-                Spacer(minLength: 4)
-                Text("\(engine.done)").font(.system(size: 13, weight: .bold).monospacedDigit())
-                Text("/ \(status.total)").font(.system(size: 10).monospacedDigit()).foregroundStyle(.secondary)
-            }
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.primary.opacity(0.09))
-                    Capsule().fill(engine.running ? Color.accentColor : Color.secondary.opacity(0.6))
-                        .frame(width: max(engine.done > 0 || engine.running ? 5 : 0, geo.size.width * status.fraction(engine, now)))
+        VStack(spacing: 3) {
+            ZStack {
+                Circle().stroke(Color.primary.opacity(0.1), lineWidth: 6)
+                if let f = fraction {
+                    Circle()
+                        .trim(from: 0, to: max(0.005, min(f, 1)))
+                        .stroke(color, style: StrokeStyle(lineWidth: 6, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
                 }
+                Text(fraction.map { "\(Int(($0 * 100).rounded(.down)))%" } ?? "–")
+                    .font(.system(size: 13, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(fraction == nil ? Color.secondary : Color.primary)
             }
-            .frame(height: 5)
-            Text(detail).font(.system(size: 10).monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+            .frame(width: diameter, height: diameter)
+            Text(title).font(.system(size: 10, weight: .semibold)).lineLimit(1)
+            Text(sub).font(.system(size: 9).monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
         }
+        .frame(maxWidth: .infinity)
     }
+}
 
-    var detail: String {
-        guard engine.running else {
-            if status.total > 0, engine.done >= status.total { return "finished" }
-            return status.state == .paused ? "paused" : "not running"
-        }
-        var parts: [String] = []
-        if let run = engine.run { parts.append(run) }
-        if let s = engine.step, let n = engine.steps {
-            parts.append("step \(s.formatted()) / \(n.formatted()) (\(Int(Double(s) / Double(max(n, 1)) * 100))%)")
-        } else if let f = status.currentFraction(engine, now) { parts.append("about \(Int(f * 100))% through") }
-        else if let t = engine.started { parts.append(Self.span(status.pcTime(now).timeIntervalSince(t)) + " so far") }
-        return parts.joined(separator: " · ")
-    }
-
+enum SimText {
     static func span(_ seconds: Double) -> String {
         let m = max(0, Int(seconds / 60))
         return m < 60 ? "\(m) min" : "\(m / 60) h \(m % 60) min"
@@ -324,11 +338,18 @@ struct SimulationWidgetView: View {
                         .font(.system(size: 10)).foregroundStyle(.secondary)
                     Spacer()
                 } else {
-                    Spacer(minLength: 6)
-                    SimEngineRow(title: "JAVA · ON CPU", engine: s.java, status: s, now: now)
-                    Spacer(minLength: 6)
-                    SimEngineRow(title: "PYTHON · ON GPU", engine: s.python, status: s, now: now)
-                    Spacer(minLength: 6)
+                    Spacer(minLength: 4)
+                    HStack(alignment: .top, spacing: 2) {
+                        SimRing(title: "Java", sub: runs(s.java, s), fraction: s.java.total > 0 ? s.fraction(s.java, now) : nil,
+                                color: s.java.running ? .green : .gray)
+                        SimRing(title: "Python", sub: runs(s.python, s), fraction: s.python.total > 0 ? s.fraction(s.python, now) : nil,
+                                color: s.python.running ? .green : .gray)
+                        SimRing(title: "CPU", sub: "load", fraction: s.state == .running ? s.cpu.map { Double($0) / 100 } : nil,
+                                color: .blue)
+                        SimRing(title: "GPU", sub: "load", fraction: s.state == .running ? s.gpu.map { Double($0) / 100 } : nil,
+                                color: .blue)
+                    }
+                    Spacer(minLength: 4)
                     Text(footer(s, now)).font(.system(size: 10).monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
@@ -371,14 +392,21 @@ struct SimulationWidgetView: View {
         }
     }
 
+    /// Second line under an engine's ring: runs finished of the job's total.
+    func runs(_ e: SimEngine, _ s: SimStatus) -> String {
+        if e.total > 0, e.done >= e.total { return "finished" }
+        return e.total > 0 ? "\(e.done) / \(e.total) runs" : "\(e.done) runs"
+    }
+
     func footer(_ s: SimStatus, _ now: Date) -> String {
         var parts: [String] = []
         if let eta = s.eta(now) { parts.append("Done ~ " + dayTime(eta, now)) }
         else if s.state == .running { parts.append("Estimating the finish time…") }
-        if s.state == .running, let c = s.cpu { parts.append("CPU \(c)%") }
-        if s.state == .running, let g = s.gpu { parts.append("GPU \(g)%") }
+        if s.java.running, let run = s.java.run, let step = s.java.step, let n = s.java.steps {
+            parts.append("\(run) at \(Int(Double(step) / Double(max(n, 1)) * 100))%")
+        }
         let age = now.timeIntervalSince(s.fetched)
-        if s.fetched != .distantPast, age > 600 { parts.append("updated " + SimEngineRow.span(age) + " ago") }
+        if s.fetched != .distantPast, age > 600 { parts.append("updated " + SimText.span(age) + " ago") }
         if parts.isEmpty { parts.append(s.batch) }
         return parts.joined(separator: " · ")
     }

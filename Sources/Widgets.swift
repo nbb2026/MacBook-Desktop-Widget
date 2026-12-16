@@ -20,9 +20,9 @@ enum WidgetKind: String, CaseIterable, Identifiable {
     // Window size = card + 8pt inset on each side, like the system widgets' grid cells.
     var size: NSSize {
         switch self {
-        case .powerpoint: return NSSize(width: 540, height: 360)
+        case .powerpoint: return NSSize(width: 360, height: 360)
         case .genshin, .sim: return NSSize(width: 360, height: 180)
-        case .tree: return NSSize(width: 540, height: 360)
+        case .tree: return NSSize(width: 360, height: 360)
         case .foot: return NSSize(width: 180, height: 180)
         default: return NSSize(width: 540, height: 180)
         }
@@ -164,7 +164,7 @@ final class WidgetHostingView: NSHostingView<AnyView>, NSTextFieldDelegate {
             let store = FileStore.shared
             guard renameField == nil, let id = store.selected, let row = store.rowFrames[id],
                   let file = (store.decks + store.pdfs).first(where: { $0.id == id }) else { return }
-            let frame = NSRect(x: row.minX + 34, y: row.minY + 1, width: row.width - 34 - 52, height: 20)
+            let frame = NSRect(x: row.minX + 31, y: row.minY + 1, width: row.width - 31 - 4, height: 20)
             showRenameField(frame: frame, text: file.name, select: (file.name as NSString).length, size: 12,
                             commit: { text in MainActor.assumeIsolated { FileStore.shared.rename(id, to: text) } },
                             open: { MainActor.assumeIsolated { FileStore.shared.open(FileStore.shared.selected ?? id) } })

@@ -171,18 +171,19 @@ struct FileRow: View {
     let now: Date          // passed in so the time label refreshes (e.g. when the day changes)
 
     var body: some View {
-        HStack(spacing: 7) {
+        // The time sits at the start of the second line, so a narrow column keeps room for the name.
+        HStack(spacing: 6) {
             Image(nsImage: NSWorkspace.shared.icon(forFile: file.id))
-                .resizable().frame(width: 24, height: 24)
+                .resizable().frame(width: 22, height: 22)
             VStack(alignment: .leading, spacing: 1) {
                 Text(file.name).font(.system(size: 12, weight: .medium)).lineLimit(1).truncationMode(.middle)
-                Text(file.folder).font(.system(size: 10)).foregroundStyle(.secondary)
-                    .lineLimit(1).truncationMode(.head)
+                HStack(spacing: 4) {
+                    Text(when(file.lastUsed)).monospacedDigit().fixedSize()
+                    Text(file.folder).lineLimit(1).truncationMode(.head)
+                }
+                .font(.system(size: 10)).foregroundStyle(.secondary)
             }
-            Spacer(minLength: 2)
-            Text(when(file.lastUsed))
-                .font(.system(size: 10).monospacedDigit()).foregroundStyle(.secondary)
-                .fixedSize()
+            Spacer(minLength: 0)
         }
         .padding(.vertical, 3)
         .padding(.horizontal, 6)
@@ -235,7 +236,7 @@ struct FileColumn: View {
     }
 }
 
-// Same width as the Claude card (524), two grid cells tall (344), inset 8pt in a 540×360 window.
+// Two grid cells each way: 344×344, inset 8pt in a 360×360 window (as wide as the Genshin card).
 struct RecentFilesWidgetView: View {
     @ObservedObject var store: FileStore
 
@@ -250,7 +251,7 @@ struct RecentFilesWidgetView: View {
                 }
                 .font(.system(size: 14, weight: .bold))
 
-                HStack(alignment: .top, spacing: 12) {
+                HStack(alignment: .top, spacing: 9) {
                     FileColumn(title: "PowerPoint", symbol: "rectangle.on.rectangle.angled.fill",
                                tint: Color(red: 0.77, green: 0.24, blue: 0.13),
                                files: store.decks, selected: store.selected, now: ctx.date,
@@ -263,7 +264,7 @@ struct RecentFilesWidgetView: View {
                 }
             }
             .padding(14)
-            .frame(width: 524, height: 344, alignment: .topLeading)
+            .frame(width: 344, height: 344, alignment: .topLeading)
             .background(CardBackground())
             .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
             .onPreferenceChange(RowFramesKey.self) { frames in

@@ -1,6 +1,6 @@
 // Folder Tree widget: a folder drawn as a left-to-right tree. The root's contents are the first column;
 // clicking a folder branches its contents out in the next column to the right, with connector lines. When the
-// tree gets deeper than three columns the view slides right and a back chip appears in the top-left corner.
+// tree gets deeper than two columns the view slides right and a back chip appears in the top-left corner.
 // Long columns scroll. Click an item and press Return to rename it in place (Esc cancels), or ⌥⌘C to copy its path.
 // The arrow keys move the selection: up/down within a column, right into a folder, left back out.
 // Choose the folder from the card's right-click menu (stored in UserDefaults as "tree.root").
@@ -46,8 +46,8 @@ struct TreeLayout {
 @MainActor
 final class TreeStore: ObservableObject {
     static let shared = TreeStore()
-    static let card = CGSize(width: 524, height: 344)
-    static let columns = 3
+    static let card = CGSize(width: 344, height: 344)
+    static let columns = 2
     static let rowHeight: CGFloat = 18
 
     @Published var root: URL?
@@ -153,7 +153,7 @@ final class TreeStore: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { MainActor.assumeIsolated { self.refreshing = false } }
     }
 
-    /// Geometry for the whole card: up to three columns of rows, the connector lines and the back chip.
+    /// Geometry for the whole card: up to two columns of rows, the connector lines and the back chip.
     func layout() -> TreeLayout {
         var out = TreeLayout()
         guard let root else { return out }
@@ -381,7 +381,7 @@ struct TreeRowView: View {
     }
 }
 
-// Same size as the Recent Files card: 524×344, inset 8pt in a 540×360 window.
+// Same size as the Recent Files card: 344×344, inset 8pt in a 360×360 window (two grid cells each way).
 struct FolderTreeWidgetView: View {
     @ObservedObject var store: TreeStore
 

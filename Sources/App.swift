@@ -14,6 +14,8 @@ import AppKit
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ note: Notification) {
         WidgetManager.shared.start()
+        // `open "MacBook Desktop Widget.app" --args --footprints` opens the Footprints map at launch.
+        if CommandLine.arguments.contains("--footprints") { FootStore.shared.openWindow() }
     }
 
     // Re-opening the app (Finder, Spotlight, `open`) shows the widgets again, including hidden ones.

@@ -33,11 +33,16 @@ final class FootStore: ObservableObject {
     @Published var searching = false
     @Published var searchError: String?
     @Published var query = ""                   // the window's search box
-    @Published var position: MapCameraPosition = .automatic   // the window's map camera
+    @Published var focus: FootFocus?            // where the window's map should fly to next
     var frames: [String: CGRect] = [:]
 
     static let lit = Color(red: 0.30, green: 0.55, blue: 1.0)
     static let litNS = NSColor(red: 0.30, green: 0.55, blue: 1.0, alpha: 1)
+    static let dotNS = NSColor(red: 0.93, green: 0.18, blue: 0.16, alpha: 1)     // the red dots on the maps
+
+    func focusOn(_ c: CLLocationCoordinate2D, distance: CLLocationDistance) {
+        focus = FootFocus(coordinate: c, distance: distance)
+    }
 
     nonisolated static var file: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -181,9 +186,9 @@ final class FootStore: ObservableObject {
                 let y = (m.y - rect.minY) / rect.height
                 guard y >= 0, y <= 1 else { continue }
                 let p = NSPoint(x: CGFloat(x) * out.width, y: out.height - CGFloat(y) * out.height)
-                Self.litNS.withAlphaComponent(0.35).setFill()
+                Self.dotNS.withAlphaComponent(0.35).setFill()
                 NSBezierPath(ovalIn: NSRect(x: p.x - 7, y: p.y - 7, width: 14, height: 14)).fill()
-                NSColor(red: 0.62, green: 0.84, blue: 1, alpha: 1).setFill()
+                NSColor(red: 1, green: 0.38, blue: 0.33, alpha: 1).setFill()
                 NSBezierPath(ovalIn: NSRect(x: p.x - 2.6, y: p.y - 2.6, width: 5.2, height: 5.2)).fill()
             }
             img.unlockFocus()
@@ -319,19 +324,7 @@ struct FootprintsView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            Map(position: $store.position) {
-                ForEach(store.cities) { c in
-                    Annotation(c.display, coordinate: c.coordinate, anchor: .center) {
-                        ZStack {
-                            Circle().fill(FootStore.lit.opacity(0.25)).frame(width: 18, height: 18)
-                            Circle().fill(FootStore.lit).frame(width: 8, height: 8)
-                                .overlay(Circle().stroke(Color.white.opacity(0.8), lineWidth: 1))
-                        }
-                    }
-                }
-            }
-            .mapStyle(.standard(elevation: .flat, emphasis: .muted, pointsOfInterest: .excludingAll))
-            .mapControls { MapZoomStepper(); MapCompass() }
+            FootMapView(store: store)
 
             sidebar.frame(width: 320).background(panel)
         }
@@ -369,7 +362,7 @@ struct FootprintsView: View {
                 ForEach(store.results) { r in
                     Button {
                         store.add(r); store.results = []; store.query = ""
-                        store.position = .camera(MapCamera(centerCoordinate: r.coordinate, distance: 2_000_000))
+                        store.focusOn(r.coordinate, distance: 2_000_000)
                     } label: {
                         HStack {
                             Image(systemName: "plus.circle.fill").foregroundStyle(FootStore.lit)
@@ -401,7 +394,7 @@ struct FootprintsView: View {
                                             .padding(.horizontal, 7).padding(.vertical, 3)
                                             .background(Capsule().fill(FootStore.lit.opacity(0.18)))
                                             .onTapGesture(count: 1) {
-                                                store.position = .camera(MapCamera(centerCoordinate: c.coordinate, distance: 800_000))
+                                                store.focusOn(c.coordinate, distance: 800_000)
                                             }
                                             .contextMenu { Button("Remove \(c.display)") { store.remove(c) } }
                                     }
@@ -456,6 +449,216 @@ struct FlowLayout: Layout {
             if x > bounds.minX, x + s.width > bounds.maxX { x = bounds.minX; y += line + spacing; line = 0 }
             v.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(s))
             x += s.width + spacing; line = max(line, s.height)
+        }
+    }
+}
+
+// MARK: - Window map (MapKit's own map view: it draws thousands of border lines smoothly)
+
+struct FootFocus {
+    let coordinate: CLLocationCoordinate2D
+    let distance: CLLocationDistance
+    let token = UUID()
+}
+
+/// Border lines from ~/Library/Application Support/MacBook Desktop Widget/boundaries.json, built by
+/// tools/footprints_boundaries.py. Without the file the map shows Apple's own borders only.
+enum FootBounds {
+    nonisolated static var file: URL {
+        FootStore.file.deletingLastPathComponent().appendingPathComponent("boundaries.json")
+    }
+
+    nonisolated static func load() -> [String: MKMultiPolyline] {
+        guard let data = try? Data(contentsOf: file),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: [[Double]]] else { return [:] }
+        var out: [String: MKMultiPolyline] = [:]
+        for (layer, lines) in obj {
+            let polylines = lines.map { flat -> MKPolyline in
+                var coords = stride(from: 0, to: flat.count - 1, by: 2).map {
+                    CLLocationCoordinate2D(latitude: flat[$0 + 1], longitude: flat[$0])
+                }
+                return MKPolyline(coordinates: &coords, count: coords.count)
+            }
+            let multi = MKMultiPolyline(polylines)
+            multi.title = layer
+            out[layer] = multi
+        }
+        return out
+    }
+}
+
+final class FootPin: NSObject, MKAnnotation {
+    let id: String
+    let coordinate: CLLocationCoordinate2D
+    let title: String?
+    init(_ c: FootCity) { id = c.id; coordinate = c.coordinate; title = c.display }
+}
+
+/// A place name drawn with a thick halo in the background colour (white in Light Mode, black in Dark Mode),
+/// so it stays readable over roads, borders and Apple's own labels.
+final class FootLabel: NSView {
+    var text = "" { didSet { invalidateIntrinsicContentSize(); needsDisplay = true } }
+    static let font = NSFont.systemFont(ofSize: 12.5, weight: .bold)
+    override var isFlipped: Bool { true }
+
+    private var attrs: [NSAttributedString.Key: Any] { [.font: Self.font, .foregroundColor: NSColor.labelColor] }
+    var size: NSSize {
+        let s = (text as NSString).size(withAttributes: attrs)
+        return NSSize(width: ceil(s.width) + 8, height: ceil(s.height) + 4)
+    }
+
+    override func draw(_ dirty: NSRect) {
+        let origin = NSPoint(x: 4, y: 2)
+        var halo = attrs
+        halo[.strokeColor] = NSColor.textBackgroundColor.withAlphaComponent(0.95)
+        halo[.strokeWidth] = 9.0                       // positive: stroke only, centred on the glyph outline
+        (text as NSString).draw(at: origin, withAttributes: halo)
+        (text as NSString).draw(at: origin, withAttributes: attrs)
+    }
+}
+
+/// A red dot with the place name under it. Names hide when zoomed far out, where they would pile up.
+final class FootDotView: MKAnnotationView {
+    let label = FootLabel()
+
+    static let dot: NSImage = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { r in
+        FootStore.dotNS.withAlphaComponent(0.28).setFill()
+        NSBezierPath(ovalIn: r).fill()
+        let inner = NSBezierPath(ovalIn: r.insetBy(dx: 4.5, dy: 4.5))
+        FootStore.dotNS.setFill(); inner.fill()
+        NSColor.white.setStroke(); inner.lineWidth = 1.2; inner.stroke()
+        return true
+    }
+
+    override init(annotation: MKAnnotation?, reuseIdentifier: String?) {
+        super.init(annotation: annotation, reuseIdentifier: reuseIdentifier)
+        image = Self.dot
+        addSubview(label)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(_ name: String, labelled: Bool) {
+        label.text = name
+        label.isHidden = !labelled
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        let s = label.size
+        let y = isFlipped ? bounds.maxY - 2 : bounds.minY - s.height + 2
+        label.frame = NSRect(x: bounds.midX - s.width / 2, y: y, width: s.width, height: s.height)
+    }
+}
+
+struct FootMapView: NSViewRepresentable {
+    @ObservedObject var store: FootStore
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> MKMapView {
+        let map = MKMapView()
+        map.delegate = context.coordinator
+        let config = MKStandardMapConfiguration(elevationStyle: .flat, emphasisStyle: .muted)
+        config.pointOfInterestFilter = .excludingAll
+        map.preferredConfiguration = config
+        map.showsZoomControls = true
+        map.showsCompass = true
+        context.coordinator.map = map
+        let coordinator = context.coordinator
+        Task.detached {
+            let bounds = FootBounds.load()
+            await MainActor.run { coordinator.setBounds(bounds) }
+        }
+        return map
+    }
+
+    func updateNSView(_ map: MKMapView, context: Context) {
+        context.coordinator.sync(store.cities, focus: store.focus)
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, MKMapViewDelegate {
+        weak var map: MKMapView?
+        private var bounds: [String: MKMultiPolyline] = [:]
+        private var shown: Set<String> = []
+        private var pins: [String: FootPin] = [:]
+        private var fitted = false
+        private var lastFocus: UUID?
+
+        func setBounds(_ b: [String: MKMultiPolyline]) {
+            bounds = b
+            updateLines()
+        }
+
+        /// Which border layers to draw at the current zoom (by the map's height in degrees of latitude).
+        /// Zoomed in closer than `appleDrawsBelow`, Apple Maps draws its own, more exact borders, so ours go
+        /// away rather than lie on top of them. City borders also wait until about one province fills the map.
+        static let appleDrawsBelow = 9.0
+        func wanted(_ span: Double) -> Set<String> {
+            guard span >= Self.appleDrawsBelow else { return [] }
+            return span < 16 ? ["country", "province", "city"] : ["country", "province"]
+        }
+
+        func updateLines() {
+            guard let map else { return }
+            let want = wanted(map.region.span.latitudeDelta).filter { bounds[$0] != nil }
+            for layer in shown.subtracting(want) { if let m = bounds[layer] { map.removeOverlay(m) } }
+            for layer in ["country", "province", "city"] where want.contains(layer) && !shown.contains(layer) {
+                if let m = bounds[layer] { map.addOverlay(m, level: .aboveLabels) }
+            }
+            shown = want
+        }
+
+        func sync(_ cities: [FootCity], focus: FootFocus?) {
+            guard let map else { return }
+            let wanted = Dictionary(uniqueKeysWithValues: cities.map { ($0.id, $0) })
+            for (id, pin) in pins where wanted[id] == nil || wanted[id]?.display != pin.title {
+                map.removeAnnotation(pin); pins[id] = nil
+            }
+            for (id, c) in wanted where pins[id] == nil {
+                let pin = FootPin(c); pins[id] = pin; map.addAnnotation(pin)
+            }
+            if !fitted, !pins.isEmpty {
+                fitted = true
+                map.showAnnotations(Array(pins.values), animated: false)
+            }
+            if let focus, focus.token != lastFocus {
+                lastFocus = focus.token
+                map.setCamera(MKMapCamera(lookingAtCenter: focus.coordinate, fromDistance: focus.distance, pitch: 0, heading: 0),
+                              animated: true)
+            }
+        }
+
+        /// Names only once zoomed in to a few provinces; further out the dots alone.
+        func labelled(_ map: MKMapView) -> Bool { map.region.span.latitudeDelta < 14 }
+
+        func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
+            updateLines()
+            let on = labelled(mapView)
+            for a in mapView.annotations {
+                if let v = mapView.view(for: a) as? FootDotView, v.label.isHidden == on { v.label.isHidden = !on }
+            }
+        }
+
+        func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
+            guard let pin = annotation as? FootPin else { return nil }
+            let view = (mapView.dequeueReusableAnnotationView(withIdentifier: "dot") as? FootDotView)
+                ?? FootDotView(annotation: pin, reuseIdentifier: "dot")
+            view.annotation = pin
+            view.show(pin.title ?? "", labelled: labelled(mapView))
+            return view
+        }
+
+        func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
+            guard let multi = overlay as? MKMultiPolyline else { return MKOverlayRenderer(overlay: overlay) }
+            let r = MKMultiPolylineRenderer(multiPolyline: multi)
+            switch multi.title {
+            case "country": r.strokeColor = NSColor.systemGray.withAlphaComponent(0.95); r.lineWidth = 1.4
+            case "province": r.strokeColor = NSColor.systemGray.withAlphaComponent(0.75); r.lineWidth = 0.9
+            default: r.strokeColor = NSColor.systemGray.withAlphaComponent(0.5); r.lineWidth = 0.6; r.lineDashPattern = [3, 2]
+            }
+            return r
         }
     }
 }

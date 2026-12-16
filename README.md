@@ -9,6 +9,7 @@ Desktop widgets for macOS that sit right alongside the system widgets (Clock, We
 | **Genshin** | Status of the daily BetterGI run on a Windows PC (read over ssh), resin left, next run, and the Primogem count |
 | **Folder Tree** | Any folder as a left-to-right tree: its contents on the left, and each folder you click branches out into its subfolders and files on the right |
 | **Simulation** | Progress of a batch of Monte-Carlo runs on a Windows PC, read over ssh: runs finished per engine (Java on the CPU, Python on the GPU), the run in progress, and when the batch should finish |
+| **Footprints** | The places you have been, lit up on a world map, with the number of countries, provinces / states and cities; click it for a full map you can pan and zoom, your cities grouped by country and province, and a search box to add more |
 
 - Cards live on the desktop-widget layer: above the wallpaper, below app windows, on every Space.
 - Drag a card anywhere and it snaps to the macOS widget grid; positions are remembered.
@@ -38,6 +39,7 @@ To start it at login: **System Settings → General → Login Items → +** and 
 - **Folder Tree**: right-click → **Choose folder…** to pick the folder. Click a folder to branch it out (click again to fold it), double-click anything to open it. Long columns scroll. Click an item and press Return to rename it in place, as in Finder (Esc cancels). ⌥⌘C copies the selected item's path. The arrow keys move the selection: ↑/↓ within a column, → into a folder, ← back out. Deeper than three levels, the tree slides right and a back button appears in the corner.
 - **Simulation**: tell it the project folder on the PC with `defaults write io.github.nbb2026.macbookdesktopwidget sim.root 'D:/my project'` (forward slashes; it uses the same ssh host as the Genshin card; `sim.host` overrides it). The folder layout it reads is described at the top of `Sources/Simulation.swift`.
 - **Genshin and Simulation**: the round ↻ button beside the title fetches the status from the PC now. The Folder Tree card has one in its top-left corner that re-reads the folders.
+- **Footprints**: click the card to open the map. Type a city in **Add a city…** and press Return, then click the result to light it up; right-click a city in the list to remove it. The list stays on your Mac, in `~/Library/Application Support/MacBook Desktop Widget/footprints.json`.
 - **Right-click a card**: refresh, move back to its default spot, hide the widget, quit.
 - **Show a hidden widget**: menu bar item → widgets button, or simply open the app again.
 - Like system widgets, the cards are behind app windows; click the wallpaper to show the desktop.

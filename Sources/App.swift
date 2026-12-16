@@ -4,6 +4,7 @@
 //   • Genshin: status of the daily BetterGI run on a Windows PC (over ssh) and the Primogem count  (Genshin.swift)
 //   • Folder Tree: a folder drawn as a left-to-right tree you can expand by clicking  (FolderTree.swift)
 //   • Simulation: progress of a batch of Monte-Carlo runs on a Windows PC, read over ssh  (Simulation.swift)
+//   • Footprints: the places you have been on a world map; click to open the full map  (Footprints.swift)
 // Shared window / placement / snapping code is in Widgets.swift.
 
 import SwiftUI

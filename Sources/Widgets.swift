@@ -5,7 +5,7 @@ import SwiftUI
 import AppKit
 
 enum WidgetKind: String, CaseIterable, Identifiable {
-    case claude, powerpoint, genshin, tree, sim   // `powerpoint` is the Recent Files widget (name kept so saved settings carry over)
+    case claude, powerpoint, genshin, tree, sim, foot   // `powerpoint` is the Recent Files widget (name kept so saved settings carry over)
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -14,6 +14,7 @@ enum WidgetKind: String, CaseIterable, Identifiable {
         case .genshin: return "Genshin"
         case .tree: return "Folder Tree"
         case .sim: return "Simulation"
+        case .foot: return "Footprints"
         }
     }
     // Window size = card + 8pt inset on each side, like the system widgets' grid cells.
@@ -22,6 +23,7 @@ enum WidgetKind: String, CaseIterable, Identifiable {
         case .powerpoint: return NSSize(width: 540, height: 360)
         case .genshin, .sim: return NSSize(width: 360, height: 180)
         case .tree: return NSSize(width: 540, height: 360)
+        case .foot: return NSSize(width: 180, height: 180)
         default: return NSSize(width: 540, height: 180)
         }
     }
@@ -77,6 +79,10 @@ final class WidgetHostingView: NSHostingView<AnyView>, NSTextFieldDelegate {
                         guard frame?.insetBy(dx: -5, dy: -5).contains(p) == true else { return }
                         if sim { SimStore.shared.refresh() } else { GenshinStore.shared.refresh() }
                     }
+                    return
+                }
+                if kind == .foot {   // a click anywhere on the card opens the Footprints window
+                    MainActor.assumeIsolated { FootStore.shared.openWindow() }
                     return
                 }
                 if kind == .tree {   // card coordinates: the card is inset 8pt in the window
@@ -304,6 +310,7 @@ final class WidgetManager: ObservableObject {
         case .genshin: view = AnyView(GenshinWidgetView(store: GenshinStore.shared))
         case .tree: view = AnyView(FolderTreeWidgetView(store: TreeStore.shared))
         case .sim: view = AnyView(SimulationWidgetView(store: SimStore.shared))
+        case .foot: view = AnyView(FootprintsWidgetView(store: FootStore.shared))
         }
         let host = WidgetHostingView(rootView: view)
         host.kind = kind

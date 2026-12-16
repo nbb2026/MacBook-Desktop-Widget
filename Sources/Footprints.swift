@@ -1,0 +1,440 @@
+// Footprints: the places you have been, lit up on a world map. A one-cell card shows a small world map with
+// a dot per city and the counts (countries, provinces / states, cities); clicking it opens the Footprints
+// window: a full map you can pan and zoom, the counts, the cities grouped by country and region, and a
+// search box to add a city (Apple Maps search). Right-click a city in the list to remove it.
+// The list is kept on this Mac only, in ~/Library/Application Support/MacBook Desktop Widget/footprints.json:
+//   [{"name": "Shanghai", "region": "Shanghai", "country": "China", "code": "CN", "lat": 31.23, "lon": 121.47}, …]
+
+import SwiftUI
+import AppKit
+import MapKit
+
+struct FootCity: Codable, Identifiable, Equatable, Hashable {
+    var name: String
+    var region: String       // province / state
+    var country: String
+    var code: String         // ISO country code, for the continent
+    var lat: Double
+    var lon: Double
+    var id: String { "\(code)|\(region)|\(name)" }
+    var coordinate: CLLocationCoordinate2D { CLLocationCoordinate2D(latitude: lat, longitude: lon) }
+}
+
+@MainActor
+final class FootStore: ObservableObject {
+    static let shared = FootStore()
+    @Published private(set) var cities: [FootCity] = []
+    @Published var mini: NSImage?               // the card's small map, with the dots drawn in
+    @Published var results: [FootCity] = []     // search results in the window
+    @Published var searching = false
+    @Published var searchError: String?
+    @Published var query = ""                   // the window's search box
+    @Published var position: MapCameraPosition = .automatic   // the window's map camera
+    var frames: [String: CGRect] = [:]
+
+    static let lit = Color(red: 0.30, green: 0.55, blue: 1.0)
+    static let litNS = NSColor(red: 0.30, green: 0.55, blue: 1.0, alpha: 1)
+
+    nonisolated static var file: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("MacBook Desktop Widget/footprints.json")
+    }
+
+    init() {
+        if let data = try? Data(contentsOf: Self.file), let list = try? JSONDecoder().decode([FootCity].self, from: data) {
+            cities = list
+        }
+        renderMini()
+    }
+
+    var countries: [String] { Array(Set(cities.map(\.country))).sorted() }
+    var regionCount: Int { Set(cities.map { $0.code + "|" + $0.region }).count }
+    var continents: [String] { Array(Set(cities.map { Self.continent($0.code) })).sorted() }
+
+    /// Cities grouped by country, then by region, in the order they were added.
+    var grouped: [(country: String, regions: [(region: String, cities: [FootCity])])] {
+        var order: [String] = []
+        var byCountry: [String: [FootCity]] = [:]
+        for c in cities {
+            if byCountry[c.country] == nil { order.append(c.country) }
+            byCountry[c.country, default: []].append(c)
+        }
+        return order.map { country in
+            var rOrder: [String] = []
+            var byRegion: [String: [FootCity]] = [:]
+            for c in byCountry[country] ?? [] {
+                if byRegion[c.region] == nil { rOrder.append(c.region) }
+                byRegion[c.region, default: []].append(c)
+            }
+            return (country, rOrder.map { ($0, byRegion[$0] ?? []) })
+        }
+    }
+
+    func add(_ c: FootCity) {
+        guard !cities.contains(where: { $0.id == c.id }) else { return }
+        cities.append(c)
+        save()
+    }
+
+    func remove(_ c: FootCity) {
+        cities.removeAll { $0.id == c.id }
+        save()
+    }
+
+    private func save() {
+        let url = Self.file
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        if let data = try? enc.encode(cities) { try? data.write(to: url, options: .atomic) }
+        renderMini()
+    }
+
+    // MARK: Search (Apple Maps)
+
+    func search(_ text: String) {
+        let q = text.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { results = []; return }
+        searching = true
+        searchError = nil
+        let req = MKLocalSearch.Request()
+        req.naturalLanguageQuery = q
+        req.resultTypes = [.address, .pointOfInterest]
+        MKLocalSearch(request: req).start { resp, err in
+            MainActor.assumeIsolated {
+                self.searching = false
+                var seen = Set<String>()
+                self.results = (resp?.mapItems ?? []).compactMap { Self.city(from: $0.placemark) }
+                    .filter { seen.insert($0.id).inserted }
+                if self.results.isEmpty { self.searchError = err == nil ? "No place found" : "Search failed (offline?)" }
+            }
+        }
+    }
+
+    nonisolated static func city(from p: MKPlacemark) -> FootCity? {
+        let name = p.locality ?? p.subAdministrativeArea ?? p.administrativeArea ?? p.name
+        guard let name, let country = p.country else { return nil }
+        let loc = p.coordinate
+        return FootCity(name: name, region: p.administrativeArea ?? name, country: country,
+                        code: p.isoCountryCode ?? "", lat: loc.latitude, lon: loc.longitude)
+    }
+
+    // MARK: Card map
+
+    /// Latitudes the small map shows: most of the inhabited world, without the polar regions.
+    static let miniRect: MKMapRect = {
+        let top = MKMapPoint(CLLocationCoordinate2D(latitude: 66, longitude: 0)).y
+        let bottom = MKMapPoint(CLLocationCoordinate2D(latitude: -52, longitude: 0)).y
+        return MKMapRect(x: 0, y: top, width: MKMapSize.world.width, height: bottom - top)
+    }()
+    static let miniSize = NSSize(width: 148, height: 74)
+
+    /// The small map. A MapKit snapshot shows at most about 180° of longitude, so the world is stitched from
+    /// three 120° snapshots, drawn at 2x for the Retina screen, with a glowing dot per city.
+    func renderMini() {
+        let rect = Self.miniRect
+        let out = NSSize(width: Self.miniSize.width * 2, height: Self.miniSize.height * 2)
+        let parts = 3
+        let partW = rect.width / Double(parts)
+        let shotW: CGFloat = 400
+        let shotH = shotW * CGFloat(rect.height / partW)     // same shape as the part, so MapKit keeps it exactly
+        var images = [NSImage?](repeating: nil, count: parts)
+        var left = parts
+        let points = cities.map(\.coordinate)
+
+        func finish() {
+            let img = NSImage(size: out)
+            img.lockFocus()
+            for (i, part) in images.enumerated() {
+                part?.draw(in: NSRect(x: out.width * CGFloat(i) / CGFloat(parts), y: 0,
+                                      width: out.width / CGFloat(parts), height: out.height),
+                           from: .zero, operation: .copy, fraction: 1)
+            }
+            NSColor.black.withAlphaComponent(0.25).setFill()
+            NSRect(origin: .zero, size: out).fill(using: .sourceAtop)
+            for c in points {
+                // Same Web-Mercator projection as the map, measured in the map rect; NSImage is bottom-left based.
+                let m = MKMapPoint(c)
+                var x = (m.x - rect.minX) / rect.width
+                if x < 0 { x += 1 }
+                let y = (m.y - rect.minY) / rect.height
+                guard y >= 0, y <= 1 else { continue }
+                let p = NSPoint(x: CGFloat(x) * out.width, y: out.height - CGFloat(y) * out.height)
+                Self.litNS.withAlphaComponent(0.35).setFill()
+                NSBezierPath(ovalIn: NSRect(x: p.x - 7, y: p.y - 7, width: 14, height: 14)).fill()
+                NSColor(red: 0.62, green: 0.84, blue: 1, alpha: 1).setFill()
+                NSBezierPath(ovalIn: NSRect(x: p.x - 2.6, y: p.y - 2.6, width: 5.2, height: 5.2)).fill()
+            }
+            img.unlockFocus()
+            mini = img
+        }
+
+        for i in 0..<parts {
+            let opts = MKMapSnapshotter.Options()
+            opts.mapRect = MKMapRect(x: rect.minX + partW * Double(i), y: rect.minY, width: partW, height: rect.height)
+            opts.size = NSSize(width: shotW, height: shotH)
+            opts.preferredConfiguration = MKImageryMapConfiguration()   // no labels at this size
+            MKMapSnapshotter(options: opts).start { snap, err in
+                if snap == nil { Store.log("footprints: map snapshot failed: \(err?.localizedDescription ?? "?")") }
+                let image = snap?.image
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        images[i] = image
+                        left -= 1
+                        if left == 0 { finish() }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: Window
+
+    private var window: NSWindow?
+
+    func openWindow() {
+        if window == nil {
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1040, height: 660),
+                             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                             backing: .buffered, defer: false)
+            w.title = "Footprints"
+            w.titlebarAppearsTransparent = true
+            w.isReleasedWhenClosed = false
+            w.minSize = NSSize(width: 820, height: 520)
+            w.appearance = NSAppearance(named: .darkAqua)
+            w.contentView = NSHostingView(rootView: FootprintsView(store: self))
+            w.setFrameAutosaveName("Footprints")
+            if w.frame.origin == .zero { w.center() }
+            window = w
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
+    }
+
+    // MARK: Continents
+
+    nonisolated static func continent(_ code: String) -> String {
+        let c = code.uppercased()
+        let asia: Set<String> = ["CN", "HK", "MO", "TW", "JP", "KR", "KP", "MN", "SG", "MY", "TH", "VN", "LA", "KH", "MM",
+                                 "PH", "ID", "BN", "TL", "IN", "PK", "BD", "LK", "NP", "BT", "MV", "AF", "IR", "IQ", "SY",
+                                 "JO", "LB", "IL", "PS", "SA", "AE", "QA", "BH", "KW", "OM", "YE", "TR", "GE", "AM", "AZ",
+                                 "KZ", "UZ", "TM", "KG", "TJ"]
+        let europe: Set<String> = ["GB", "IE", "FR", "DE", "NL", "BE", "LU", "CH", "AT", "IT", "ES", "PT", "DK", "NO", "SE",
+                                   "FI", "IS", "PL", "CZ", "SK", "HU", "SI", "HR", "BA", "RS", "ME", "MK", "AL", "GR", "BG",
+                                   "RO", "MD", "UA", "BY", "LT", "LV", "EE", "RU", "MT", "CY", "MC", "SM", "VA", "AD", "LI"]
+        let north: Set<String> = ["US", "CA", "MX", "GT", "BZ", "SV", "HN", "NI", "CR", "PA", "CU", "JM", "HT", "DO", "BS",
+                                  "BB", "TT", "PR", "GL"]
+        let south: Set<String> = ["BR", "AR", "CL", "PE", "CO", "VE", "EC", "BO", "PY", "UY", "GY", "SR"]
+        let oceania: Set<String> = ["AU", "NZ", "FJ", "PG", "WS", "TO", "VU", "SB", "NC", "PF"]
+        if asia.contains(c) { return "Asia" }
+        if europe.contains(c) { return "Europe" }
+        if north.contains(c) { return "North America" }
+        if south.contains(c) { return "South America" }
+        if oceania.contains(c) { return "Oceania" }
+        if c == "AQ" { return "Antarctica" }
+        return c.isEmpty ? "Other" : "Africa"
+    }
+}
+
+// MARK: - Card (one grid cell: 164×164, inset 8pt in a 180×180 window)
+
+struct FootprintsWidgetView: View {
+    @ObservedObject var store: FootStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 4) {
+                Image(systemName: "globe.asia.australia.fill").foregroundStyle(FootStore.lit)
+                Text("Footprints").font(.system(size: 13, weight: .bold))
+            }
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(red: 0.06, green: 0.09, blue: 0.16))
+                if let img = store.mini {
+                    Image(nsImage: img).resizable().aspectRatio(contentMode: .fill)
+                } else {
+                    Image(systemName: "map").foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: FootStore.miniSize.width, height: FootStore.miniSize.height)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            Spacer(minLength: 0)
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                count(store.countries.count, "countries")
+                count(store.regionCount, "regions")
+                count(store.cities.count, "cities")
+            }
+        }
+        .padding(.horizontal, 8).padding(.top, 11).padding(.bottom, 10)
+        .frame(width: 164, height: 164, alignment: .topLeading)
+        .background(CardBackground())
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .contextMenu {
+            Button("Open Footprints") { store.openWindow() }
+            Button("Show the list in Finder") { NSWorkspace.shared.activateFileViewerSelecting([FootStore.file]) }
+            Divider()
+            Button("Hide this widget") { WidgetManager.shared.setVisible(.foot, false) }
+            Button("Quit MacBook Desktop Widget") { NSApp.terminate(nil) }
+        }
+        .padding(8)
+    }
+
+    func count(_ n: Int, _ label: String) -> some View {
+        VStack(spacing: 0) {
+            Text("\(n)").font(.system(size: 17, weight: .bold, design: .rounded).monospacedDigit())
+            Text(label).font(.system(size: 8.5, weight: .medium)).foregroundStyle(.secondary).lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+// MARK: - Window
+
+struct FootprintsView: View {
+    @ObservedObject var store: FootStore
+
+    static let navy = Color(red: 0.09, green: 0.11, blue: 0.19)
+    static let gold = Color(red: 1.0, green: 0.82, blue: 0.35)
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Map(position: $store.position) {
+                ForEach(store.cities) { c in
+                    Annotation(c.name, coordinate: c.coordinate, anchor: .center) {
+                        ZStack {
+                            Circle().fill(FootStore.lit.opacity(0.25)).frame(width: 18, height: 18)
+                            Circle().fill(FootStore.lit).frame(width: 8, height: 8)
+                                .overlay(Circle().stroke(Color.white.opacity(0.8), lineWidth: 1))
+                        }
+                    }
+                }
+            }
+            .mapStyle(.standard(elevation: .flat, emphasis: .muted, pointsOfInterest: .excludingAll))
+            .mapControls { MapZoomStepper(); MapCompass() }
+
+            sidebar.frame(width: 320).background(Self.navy)
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    var sidebar: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            // "Lit up 2 countries · 20 provinces · 50 cities", as on the poster
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text("Lit up").foregroundStyle(.secondary)
+                big(store.countries.count); Text(store.countries.count == 1 ? "country" : "countries").foregroundStyle(.secondary)
+                big(store.regionCount); Text("regions").foregroundStyle(.secondary)
+                big(store.cities.count); Text("cities").foregroundStyle(.secondary)
+            }
+            .font(.system(size: 12, weight: .medium))
+            .padding(.top, 28)
+
+            if !store.continents.isEmpty {
+                Text("\(store.continents.count) \(store.continents.count == 1 ? "continent" : "continents"): " + store.continents.joined(separator: ", "))
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+
+            // Add a city
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Add a city…", text: $store.query)
+                        .textFieldStyle(.plain)
+                        .onSubmit { store.search(store.query) }
+                    if store.searching { ProgressView().controlSize(.small) }
+                }
+                .padding(.horizontal, 10).padding(.vertical, 7)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.07)))
+                if let err = store.searchError { Text(err).font(.system(size: 10)).foregroundStyle(.orange) }
+                ForEach(store.results) { r in
+                    Button {
+                        store.add(r); store.results = []; store.query = ""
+                        store.position = .camera(MapCamera(centerCoordinate: r.coordinate, distance: 2_000_000))
+                    } label: {
+                        HStack {
+                            Image(systemName: "plus.circle.fill").foregroundStyle(FootStore.lit)
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(r.name).font(.system(size: 12, weight: .semibold))
+                                Text("\(r.region), \(r.country)").font(.system(size: 10)).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Divider().opacity(0.3)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(store.grouped, id: \.country) { g in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(g.country).font(.system(size: 13, weight: .bold)).foregroundStyle(Self.gold)
+                            ForEach(g.regions, id: \.region) { r in
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(r.region).font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                                    FlowRow(items: r.cities) { c in
+                                        Text(c.name)
+                                            .font(.system(size: 11))
+                                            .padding(.horizontal, 7).padding(.vertical, 3)
+                                            .background(Capsule().fill(FootStore.lit.opacity(0.18)))
+                                            .onTapGesture(count: 1) {
+                                                store.position = .camera(MapCamera(centerCoordinate: c.coordinate, distance: 800_000))
+                                            }
+                                            .contextMenu { Button("Remove \(c.name)") { store.remove(c) } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if store.cities.isEmpty {
+                        Text("No places yet. Search for a city above to light it up.")
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(.horizontal, 18).padding(.bottom, 16)
+    }
+
+    func big(_ n: Int) -> some View {
+        Text("\(n)").font(.system(size: 24, weight: .bold, design: .rounded).monospacedDigit()).foregroundStyle(Self.gold)
+    }
+}
+
+/// Chips that wrap onto the next line.
+struct FlowRow<Item: Identifiable, Content: View>: View {
+    let items: [Item]
+    let content: (Item) -> Content
+
+    var body: some View {
+        FlowLayout(spacing: 5) { ForEach(items) { content($0) } }
+    }
+}
+
+struct FlowLayout: Layout {
+    var spacing: CGFloat = 5
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? 280
+        var x: CGFloat = 0, y: CGFloat = 0, line: CGFloat = 0
+        for v in subviews {
+            let s = v.sizeThatFits(.unspecified)
+            if x > 0, x + s.width > width { x = 0; y += line + spacing; line = 0 }
+            x += s.width + spacing; line = max(line, s.height)
+        }
+        return CGSize(width: width, height: y + line)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX, y = bounds.minY, line: CGFloat = 0
+        for v in subviews {
+            let s = v.sizeThatFits(.unspecified)
+            if x > bounds.minX, x + s.width > bounds.maxX { x = bounds.minX; y += line + spacing; line = 0 }
+            v.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(s))
+            x += s.width + spacing; line = max(line, s.height)
+        }
+    }
+}

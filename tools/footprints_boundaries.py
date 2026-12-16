@@ -10,8 +10,13 @@ Inputs (download them yourself, the app does not):
       https://geo.datav.aliyun.com/areas_v3/bound/<code>.json        (optional: one city, e.g. 341100, for a
                                                                      closer fit of the filled areas; ~370 files)
 
+  * Optional, for filled areas outside China: geoBoundaries district outlines (ADM2), one file per
+    country, e.g. USA (counties, public domain), MYS and IDN (CC BY 3.0, www.geoboundaries.org):
+      https://www.geoboundaries.org/api/current/gbOpen/<ISO3>/ADM2/   (its simplifiedGeometryGeoJSON link)
+    Put them in one folder and pass it with --districts.
+
 Usage:
-  python3 tools/footprints_boundaries.py NE_COUNTRIES.geojson DATAV_FOLDER [OUTPUT]
+  python3 tools/footprints_boundaries.py NE_COUNTRIES.geojson DATAV_FOLDER [OUTPUT] [--districts FOLDER]
 
 OUTPUT defaults to ~/Library/Application Support/MacBook Desktop Widget/boundaries.json:
   {"country": [[lon, lat, lon, lat, ...], ...], "province": [...], "city": [...]}
@@ -26,6 +31,7 @@ import json
 import os
 import sys
 
+CITY_STATES = {"SGP"}            # filled whole (Hong Kong and Macau come whole from DataV)
 TOLERANCE = {"country": 0.02, "province": 0.005, "city": 0.004}   # degrees
 
 
@@ -128,10 +134,15 @@ def area(kind, name, geometry, tol):
 
 
 def main():
-    if len(sys.argv) < 3:
+    args, districts = sys.argv[1:], None
+    if "--districts" in args:
+        i = args.index("--districts")
+        districts = args[i + 1]
+        del args[i:i + 2]
+    if len(args) < 2:
         sys.exit(__doc__)
-    ne, datav = sys.argv[1], sys.argv[2]
-    dest = sys.argv[3] if len(sys.argv) > 3 else os.path.expanduser(
+    ne, datav = args[0], args[1]
+    dest = args[2] if len(args) > 2 else os.path.expanduser(
         "~/Library/Application Support/MacBook Desktop Widget/boundaries.json")
 
     countries = [(f["properties"].get("ADM0_A3"), f["geometry"]) for f in json.load(open(ne))["features"]]
@@ -160,6 +171,13 @@ def main():
         code = str(f["properties"].get("adcode", ""))
         if f["properties"].get("level") == "province" and code[:2] not in covered:
             areas.append(area("city", f["properties"].get("name"), finest(f["properties"].get("adcode"), f["geometry"]), 0))   # full detail: the fill edge sits on Apple's border
+    # Elsewhere: districts from geoBoundaries, and city-states whole.
+    for path in sorted(glob.glob(os.path.join(districts, "*.geojson"))) if districts else []:
+        for f in json.load(open(path))["features"]:
+            areas.append(area("city", f["properties"].get("shapeName"), f["geometry"], 0.001))
+    for f in json.load(open(ne))["features"]:
+        if f["properties"].get("ADM0_A3") in CITY_STATES:
+            areas.append(area("city", f["properties"].get("NAME"), f["geometry"], 0))
     areas = [a for a in areas if a]
     adest = os.path.join(os.path.dirname(dest), "areas.json")
 

@@ -358,7 +358,7 @@ struct FootprintsView: View {
                 Text("Areas").tag(true)
             }
             .pickerStyle(.segmented).labelsHidden()
-            .help("Areas fills in the whole city of every place you have been in China")
+            .help("Areas fills in the whole city or district of every place you have been")
 
             // Add a city
             VStack(alignment: .leading, spacing: 6) {
@@ -523,7 +523,7 @@ struct FootArea {
         }
     }
 
-    /// The city area a place lies in (cities of China only; places elsewhere get none).
+    /// The city or district area a place lies in (none where no outline was downloaded).
     /// A place on the coast can fall just outside the simplified outline: then the nearest area within
     /// about 30 km.
     nonisolated static func find(_ c: CLLocationCoordinate2D, in areas: [FootArea]) -> Int? {

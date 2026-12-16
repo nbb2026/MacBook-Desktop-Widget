@@ -249,6 +249,11 @@ final class WidgetHostingView: NSHostingView<AnyView>, NSTextFieldDelegate {
             MainActor.assumeIsolated { TreeStore.shared.copyPath() }
             return true
         }
+        if kind == .powerpoint, renameField == nil, window?.isKeyWindow == true, event.type == .keyDown,
+           event.keyCode == 8, mods == [.command, .option] {
+            MainActor.assumeIsolated { FileStore.shared.copyPath() }
+            return true
+        }
         return super.performKeyEquivalent(with: event)
     }
 

@@ -34,14 +34,20 @@ final class FootStore: ObservableObject {
     @Published var searchError: String?
     @Published var query = ""                   // the window's search box
     @Published var focus: FootFocus?            // where the window's map should fly to next
+    /// The window map's display mode: dots only, or each visited city's whole area filled in.
+    @Published var showAreas = UserDefaults.standard.bool(forKey: "footShowAreas") {
+        didSet { UserDefaults.standard.set(showAreas, forKey: "footShowAreas") }
+    }
     var frames: [String: CGRect] = [:]
 
     static let lit = Color(red: 0.30, green: 0.55, blue: 1.0)
     static let litNS = NSColor(red: 0.30, green: 0.55, blue: 1.0, alpha: 1)
     static let dotNS = NSColor(red: 0.93, green: 0.18, blue: 0.16, alpha: 1)     // the red dots on the maps
+    static let areaNS = NSColor(red: 0.16, green: 0.47, blue: 1.0, alpha: 1)     // filled city areas (Areas mode)
+    static let areaSelNS = NSColor(red: 0.05, green: 0.27, blue: 0.80, alpha: 1) // the city tapped in the list
 
-    func focusOn(_ c: CLLocationCoordinate2D, distance: CLLocationDistance) {
-        focus = FootFocus(coordinate: c, distance: distance)
+    func focusOn(_ c: CLLocationCoordinate2D, distance: CLLocationDistance, city: String? = nil) {
+        focus = FootFocus(coordinate: c, distance: distance, city: city)
     }
 
     nonisolated static var file: URL {
@@ -347,6 +353,13 @@ struct FootprintsView: View {
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
 
+            Picker("", selection: $store.showAreas) {
+                Text("Dots").tag(false)
+                Text("Areas").tag(true)
+            }
+            .pickerStyle(.segmented).labelsHidden()
+            .help("Areas fills in the whole city of every place you have been in China")
+
             // Add a city
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
@@ -394,7 +407,7 @@ struct FootprintsView: View {
                                             .padding(.horizontal, 7).padding(.vertical, 3)
                                             .background(Capsule().fill(FootStore.lit.opacity(0.18)))
                                             .onTapGesture(count: 1) {
-                                                store.focusOn(c.coordinate, distance: 800_000)
+                                                store.focusOn(c.coordinate, distance: 800_000, city: c.id)
                                             }
                                             .contextMenu { Button("Remove \(c.display)") { store.remove(c) } }
                                     }
@@ -458,7 +471,82 @@ struct FlowLayout: Layout {
 struct FootFocus {
     let coordinate: CLLocationCoordinate2D
     let distance: CLLocationDistance
+    var city: String? = nil                     // the city tapped in the list: its area is drawn stronger
     let token = UUID()
+}
+
+/// The filled areas from areas.json (built with boundaries.json): China's cities and every country.
+struct FootArea {
+    let city: Bool                              // a city of China; else a country
+    let name: String
+    let rings: [[[CLLocationCoordinate2D]]]     // polygons, each: outer ring, then holes
+    let box: (minLat: Double, maxLat: Double, minLon: Double, maxLon: Double)
+
+    nonisolated static func load() -> [FootArea] {
+        let file = FootBounds.file.deletingLastPathComponent().appendingPathComponent("areas.json")
+        guard let data = try? Data(contentsOf: file),
+              let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
+        return list.compactMap { a in
+            guard let polys = a["p"] as? [[[Double]]] else { return nil }
+            let rings = polys.map { poly in
+                poly.map { flat in
+                    stride(from: 0, to: flat.count - 1, by: 2).map {
+                        CLLocationCoordinate2D(latitude: flat[$0 + 1], longitude: flat[$0])
+                    }
+                }
+            }
+            let outer = rings.flatMap { $0.first ?? [] }
+            guard !outer.isEmpty else { return nil }
+            return FootArea(city: (a["k"] as? String) == "city", name: a["n"] as? String ?? "", rings: rings,
+                            box: (outer.map(\.latitude).min()!, outer.map(\.latitude).max()!,
+                                  outer.map(\.longitude).min()!, outer.map(\.longitude).max()!))
+        }
+    }
+
+    nonisolated func contains(_ c: CLLocationCoordinate2D) -> Bool {
+        guard c.latitude >= box.minLat, c.latitude <= box.maxLat,
+              c.longitude >= box.minLon, c.longitude <= box.maxLon else { return false }
+        return rings.contains { poly in
+            var inside = false                              // even-odd over the outer ring and its holes
+            for ring in poly {
+                var j = ring.count - 1
+                for i in ring.indices {
+                    let a = ring[i], b = ring[j]
+                    if (a.latitude > c.latitude) != (b.latitude > c.latitude),
+                       c.longitude < (b.longitude - a.longitude) * (c.latitude - a.latitude) / (b.latitude - a.latitude) + a.longitude {
+                        inside.toggle()
+                    }
+                    j = i
+                }
+            }
+            return inside
+        }
+    }
+
+    /// The city area a place lies in (cities of China only; places elsewhere get none).
+    /// A place on the coast can fall just outside the simplified outline: then the nearest area within
+    /// about 30 km.
+    nonisolated static func find(_ c: CLLocationCoordinate2D, in areas: [FootArea]) -> Int? {
+        if let i = areas.firstIndex(where: { $0.city && $0.contains(c) }) { return i }
+        var best: (Int, Double)?
+        for (i, a) in areas.enumerated() where a.city {
+            guard c.latitude > a.box.minLat - 0.3, c.latitude < a.box.maxLat + 0.3,
+                  c.longitude > a.box.minLon - 0.3, c.longitude < a.box.maxLon + 0.3 else { continue }
+            for p in a.rings.joined().joined() {
+                let d = hypot(p.latitude - c.latitude, (p.longitude - c.longitude) * cos(c.latitude * .pi / 180))
+                if d < 0.3, d < best?.1 ?? .infinity { best = (i, d) }
+            }
+        }
+        return best?.0
+    }
+
+    func polygon() -> MKMultiPolygon {
+        MKMultiPolygon(rings.compactMap { poly -> MKPolygon? in
+            guard var outer = poly.first else { return nil }
+            let holes = poly.dropFirst().map { r -> MKPolygon in var r = r; return MKPolygon(coordinates: &r, count: r.count) }
+            return MKPolygon(coordinates: &outer, count: outer.count, interiorPolygons: holes)
+        })
+    }
 }
 
 /// Border lines from ~/Library/Application Support/MacBook Desktop Widget/boundaries.json, built by
@@ -569,12 +657,15 @@ struct FootMapView: NSViewRepresentable {
         Task.detached {
             let bounds = FootBounds.load()
             await MainActor.run { coordinator.setBounds(bounds) }
+            let areas = FootArea.load()
+            await MainActor.run { coordinator.setAreas(areas) }
         }
         return map
     }
 
     func updateNSView(_ map: MKMapView, context: Context) {
         context.coordinator.sync(store.cities, focus: store.focus)
+        context.coordinator.updateAreas(store.cities, on: store.showAreas)
     }
 
     @MainActor
@@ -585,6 +676,43 @@ struct FootMapView: NSViewRepresentable {
         private var pins: [String: FootPin] = [:]
         private var fitted = false
         private var lastFocus: UUID?
+        private var areas: [FootArea] = []
+        private var areaOf: [String: Int] = [:]           // city id → index in areas (nil: none found)
+        private var areaOverlays: [MKOverlay] = []
+        private var areaKey = ""
+        private var cities: [FootCity] = []
+        private var areasOn = false
+        private var selected: String?                     // the city tapped in the list
+
+        func setAreas(_ a: [FootArea]) {
+            areas = a; areaOf = [:]; areaKey = ""
+            updateAreas(cities, on: areasOn)
+        }
+
+        /// Areas mode: fill each visited city's area (once per area, however many places are in it),
+        /// with the city last tapped in the list stronger.
+        func updateAreas(_ cities: [FootCity], on: Bool) {
+            self.cities = cities; areasOn = on
+            guard let map else { return }
+            var idx: [Int] = []
+            if on {
+                for c in cities {
+                    if areaOf[c.id] == nil, let i = FootArea.find(c.coordinate, in: areas) { areaOf[c.id] = i }
+                    if let i = areaOf[c.id], !idx.contains(i) { idx.append(i) }
+                }
+            }
+            let sel = selected.flatMap { areaOf[$0] }
+            let key = idx.map(String.init).joined(separator: ",") + "|" + (sel.map(String.init) ?? "")
+            guard key != areaKey else { return }
+            areaKey = key
+            map.removeOverlays(areaOverlays)
+            areaOverlays = idx.map { i in
+                let m = areas[i].polygon()
+                m.title = i == sel ? "selected" : "area"
+                return m
+            }
+            map.addOverlays(areaOverlays, level: .aboveRoads)
+        }
 
         func setBounds(_ b: [String: MKMultiPolyline]) {
             bounds = b
@@ -625,6 +753,8 @@ struct FootMapView: NSViewRepresentable {
             }
             if let focus, focus.token != lastFocus {
                 lastFocus = focus.token
+                selected = focus.city
+                areaKey = ""
                 map.setCamera(MKMapCamera(lookingAtCenter: focus.coordinate, fromDistance: focus.distance, pitch: 0, heading: 0),
                               animated: true)
             }
@@ -651,6 +781,14 @@ struct FootMapView: NSViewRepresentable {
         }
 
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
+            if let area = overlay as? MKMultiPolygon {
+                let r = MKMultiPolygonRenderer(multiPolygon: area)
+                let strong = area.title == "selected"
+                r.fillColor = (strong ? FootStore.areaSelNS : FootStore.areaNS).withAlphaComponent(strong ? 0.42 : 0.28)
+                r.strokeColor = (strong ? FootStore.areaSelNS : FootStore.areaNS).withAlphaComponent(0.9)
+                r.lineWidth = strong ? 1.6 : 0.8
+                return r
+            }
             guard let multi = overlay as? MKMultiPolyline else { return MKOverlayRenderer(overlay: overlay) }
             let r = MKMultiPolylineRenderer(multiPolyline: multi)
             switch multi.title {

@@ -13,6 +13,8 @@ Usage:
 
 OUTPUT defaults to ~/Library/Application Support/MacBook Desktop Widget/boundaries.json:
   {"country": [[lon, lat, lon, lat, ...], ...], "province": [...], "city": [...]}
+and areas.json beside it, the filled areas for the map's Areas mode:
+  [{"k": "city", "n": name, "p": [[ring, hole, ...], ...]}, ...]
 Only borders between two areas are kept (no coastlines: Apple Maps draws those), joined into lines,
 simplified (Douglas-Peucker) and rounded to 0.001 degrees. Country borders come from Natural Earth;
 China's province and city borders from DataV.
@@ -105,6 +107,24 @@ def shared_borders(features, tol):
     return [[round(v, 3) for p in simplify(l, tol) for v in p] for l in lines if len(l) >= 2]
 
 
+def polygons(geometry):
+    if not geometry:
+        return []
+    t, c = geometry["type"], geometry["coordinates"]
+    return [c] if t == "Polygon" else c if t == "MultiPolygon" else []
+
+
+def area(kind, name, geometry, tol):
+    """One filled area: its polygons, each a list of rings (outer first, then holes), simplified."""
+    polys = []
+    for poly in polygons(geometry):
+        rings = [[round(v, 3) for p in simplify([tuple(q[:2]) for q in r], tol) for v in p] for r in poly]
+        rings = [r for r in rings if len(r) >= 8]                 # 4 points or more
+        if rings:
+            polys.append(rings)
+    return {"k": kind, "n": name, "p": polys} if polys else None
+
+
 def main():
     if len(sys.argv) < 3:
         sys.exit(__doc__)
@@ -120,6 +140,20 @@ def main():
     for path in sorted(glob.glob(os.path.join(datav, "[1-9]?0000_full.json"))):
         within = [(f["properties"].get("adcode"), f["geometry"]) for f in json.load(open(path))["features"]]
         cities += shared_borders(within, TOLERANCE["city"])      # borders between the cities of one province
+    # Filled areas for the map's Areas mode: each city of China (prefecture level; Beijing, Tianjin,
+    # Shanghai, Chongqing, Hong Kong, Macau and Taiwan whole).
+    areas, covered = [], set()
+    for path in sorted(glob.glob(os.path.join(datav, "[1-9][1-9]0000_full.json"))):
+        covered.add(os.path.basename(path)[:2])
+        for f in json.load(open(path))["features"]:
+            areas.append(area("city", f["properties"].get("name"), f["geometry"], TOLERANCE["city"]))
+    for f in json.load(open(os.path.join(datav, "100000_full.json")))["features"]:
+        code = str(f["properties"].get("adcode", ""))
+        if f["properties"].get("level") == "province" and code[:2] not in covered:
+            areas.append(area("city", f["properties"].get("name"), f["geometry"], TOLERANCE["city"]))
+    areas = [a for a in areas if a]
+    adest = os.path.join(os.path.dirname(dest), "areas.json")
+
     out = {"country": shared_borders(countries, TOLERANCE["country"]),
            "province": shared_borders(provinces, TOLERANCE["province"]),
            "city": cities}
@@ -129,6 +163,9 @@ def main():
         json.dump(out, fh, separators=(",", ":"))
     n = {k: (len(v), sum(len(r) // 2 for r in v)) for k, v in out.items()}
     print(f"{dest}: {os.path.getsize(dest) / 1e6:.1f} MB; lines / points: {n}")
+    with open(adest, "w") as fh:
+        json.dump(areas, fh, separators=(",", ":"), ensure_ascii=False)
+    print(f"{adest}: {os.path.getsize(adest) / 1e6:.1f} MB; {len(areas)} areas")
 
 
 if __name__ == "__main__":

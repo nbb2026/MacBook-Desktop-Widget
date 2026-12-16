@@ -100,6 +100,13 @@ final class FileStore: ObservableObject {
         return Array(out.sorted { $0.lastUsed > $1.lastUsed }.prefix(maxRows))
     }
 
+    /// ⌥⌘C: put the selected file's path on the clipboard, as in Finder.
+    func copyPath(_ given: String? = nil) {
+        guard let p = given ?? selected else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(p, forType: .string)
+    }
+
     func open(_ path: String) {
         NSWorkspace.shared.open(URL(fileURLWithPath: path))
     }
@@ -197,6 +204,7 @@ struct FileRow: View {
         .contextMenu {
             Button("Open") { FileStore.shared.open(file.id) }
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([file.url]) }
+            Button("Copy path") { FileStore.shared.copyPath(file.id) }
         }
     }
 

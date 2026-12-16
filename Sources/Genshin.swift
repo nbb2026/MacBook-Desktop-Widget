@@ -5,6 +5,8 @@
 // runs, current step). Primogems are shown when a BetterGI script has logged a line "PRIMOGEMS=<number>".
 // Two buttons act on the PC: "Run now" starts the daily scheduled task at once, and "Schedule" registers a
 // one-time task "BetterGI OneDragon Manual" (same script and account as the daily task) at a chosen time.
+// When the launcher offers a newer game version than the PC has, "Update to x.y" starts the PC task
+// "BetterGI Game Update" (update-game.ps1 in the AI4game repo), which updates through the miHoYo Launcher.
 
 import SwiftUI
 import AppKit
@@ -20,6 +22,17 @@ struct GenshinStatus {
     var runs: Int?
     var next: Date?
     var manual: Date?        // a one-time run scheduled from the widget (or by hand), if any
+    var gameVersion: String? // installed on the PC
+    var latestVersion: String? // what the launcher's API offers
+    var canUpdate = false    // the PC has the "BetterGI Game Update" task (update-game.ps1)
+    var updating = false
+    var updateFailed: String? // today's last update attempt failed: why
+    var updateDetail = ""     // "7.2.0 -> 7.3.0 · since 12:05" while updating
+    var updatePercent: Double? // from update-progress.txt (the launcher's panel, read by OCR on the PC)
+    var updateAvailable: Bool {
+        guard let g = gameVersion, let l = latestVersion, !updating else { return false }
+        return g.compare(l, options: .numeric) == .orderedAscending
+    }
     var primogems: Int?
     var fates: Int?          // Intertwined Fate
     var primoDate: Date?
@@ -54,6 +67,17 @@ final class GenshinStore: ObservableObject {
     if($t){$o.next=$t.NextRunTime.ToString('yyyy-MM-ddTHH:mm:sszzz')}
     $mt=@(Get-ScheduledTask -TaskName 'BetterGI OneDragon *' -ErrorAction SilentlyContinue | Get-ScheduledTaskInfo | Where-Object { $_.NextRunTime -and $_.NextRunTime -gt (Get-Date) } | Sort-Object NextRunTime)
     if($mt.Count -gt 0){$o.manual=$mt[0].NextRunTime.ToString('yyyy-MM-ddTHH:mm:sszzz')}
+    $cf='D:\Program Files (x86)\Genshin\Genshin Impact\Genshin Impact Game\config.ini'
+    $gv=@(Get-Content $cf -ErrorAction SilentlyContinue | Where-Object { $_ -like 'game_version=*' }); if($gv.Count -gt 0){$o.gv=$gv[0].Substring(13).Trim()}
+    $lc=Join-Path $env:USERPROFILE 'BetterGI-Schedule\latest-version.txt'
+    if(-not (Test-Path $lc) -or ((Get-Date)-(Get-Item $lc).LastWriteTime).TotalMinutes -gt 30){ try{ [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
+    $r=Invoke-RestMethod 'https://hyp-api.mihoyo.com/hyp/hyp-connect/api/getGameBranches?launcher_id=jGHBHlcOq1' -TimeoutSec 15
+    $v=($r.data.game_branches | Where-Object { $_.game.biz -eq 'hk4e_cn' }).main.tag; if($v){Set-Content $lc $v} }catch{} }
+    if(Test-Path $lc){$o.latest=(Get-Content $lc | Select-Object -First 1).Trim()}
+    $u=Get-ScheduledTask -TaskName 'BetterGI Game Update' -ErrorAction SilentlyContinue
+    $o.updTask=[bool]$u; if($u){$o.updRunning=($u.State -eq 'Running')}
+    $pf=Join-Path $env:USERPROFILE 'BetterGI-Schedule\update-progress.txt'
+    if((Test-Path $pf) -and ((Get-Date)-(Get-Item $pf).LastWriteTime).TotalMinutes -lt 3){$o.updProg="$(@(Get-Content $pf)[0])"}
     $logs=@(Get-ChildItem 'E:\BetterGI\log\better-genshin-impact*.log' -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 10)
     if($logs.Count -gt 0){
     $f=$logs[0]; $o.logDate=$f.BaseName.Substring($f.BaseName.Length-8)
@@ -179,6 +203,24 @@ final class GenshinStore: ObservableObject {
         """)
     }
 
+    /// Starts "BetterGI Game Update" on the PC (update-game.ps1): it opens the miHoYo Launcher, clicks Update
+    /// and closes the launcher when the new version is installed. The daily run does the same check itself.
+    func confirmUpdate() {
+        guard !acting, let latest = status.latestVersion else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert()
+        a.messageText = "Update Genshin to \(latest) on the PC?"
+        a.informativeText = "The PC has \(status.gameVersion ?? "an older version"). This opens the miHoYo Launcher on the PC and clicks Update; the download is usually several GB. The launcher closes once the update is installed. Nothing happens if Genshin or the daily run is running.\n\nThe daily run also updates the game by itself before it starts."
+        a.addButton(withTitle: "Update")
+        a.addButton(withTitle: "Cancel")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        act("""
+        $n='BetterGI Game Update'
+        if((Get-ScheduledTask -TaskName $n -ErrorAction Stop).State -eq 'Running'){'BGI-OK:Already updating'}
+        else{Start-ScheduledTask -TaskName $n -ErrorAction Stop; 'BGI-OK:Update started'}
+        """)
+    }
+
     private func act(_ script: String) {
         acting = true
         note = nil
@@ -265,6 +307,9 @@ final class GenshinStore: ObservableObject {
         s.fetched = fetched
         s.next = (j["next"] as? String).flatMap { iso.date(from: $0) }
         s.manual = (j["manual"] as? String).flatMap { iso.date(from: $0) }
+        s.gameVersion = j["gv"] as? String
+        s.latestVersion = j["latest"] as? String
+        s.canUpdate = j["updTask"] as? Bool ?? false
         s.primogems = j["primogems"] as? Int
         s.fates = j["fates"] as? Int
         if let pd = j["primoDate"] as? String, pd.count == 8 {
@@ -291,6 +336,22 @@ final class GenshinStore: ObservableObject {
         let over = startIdx.flatMap { i in events[i...].first { $0.msg.hasPrefix("Run over:") } }
         let skip = events.last { $0.msg.contains("skipped") }
         let last = events.last
+
+        // Game update (update-game.ps1): "Game update A -> B: opening the launcher." starts one; it ends with
+        // "Game updated to ...", "Game update failed: ...", or the launcher being gone.
+        let updIdx = events.lastIndex { $0.msg.hasPrefix("Game update ") && $0.msg.contains("opening the launcher") }
+        if let u = updIdx {
+            let end = events[u...].first { $0.msg.hasPrefix("Game updated") || $0.msg.hasPrefix("Game update failed") }
+            let runStarted = events[u...].contains { $0.msg.hasPrefix("Started BetterGI") }
+            let recent = events[u].day == pcDay && pcNow.timeIntervalSince(events[u].date) < 3 * 3600
+            if end == nil, !runStarted, (j["updRunning"] as? Bool ?? false) || recent {
+                s.updating = true
+                let from = events[u].msg.dropFirst("Game update ".count).split(separator: ":").first.map(String.init) ?? ""
+                s.updateDetail = "\(from) · since \(time.string(from: events[u].date))"
+            } else if let e = end, e.day == pcDay, e.msg.hasPrefix("Game update failed") {
+                s.updateFailed = String(e.msg.dropFirst("Game update failed: ".count)).trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            }
+        }
 
         if let i = startIdx, over == nil {
             let start = events[i]
@@ -331,6 +392,24 @@ final class GenshinStore: ObservableObject {
         } else {
             s.state = .unknown
             s.headline = "No run logged"
+        }
+        // "stage|percent|seconds left|time", written every minute by update-game.ps1 while it updates.
+        if let prog = j["updProg"] as? String {
+            let f = prog.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+            if f.count >= 3 {
+                s.updating = true
+                s.updatePercent = Double(f[1])
+                let stage = ["download": "Downloading", "install": "Installing", "verify": "Verifying"][f[0]] ?? "Updating"
+                var parts = [stage + (s.updatePercent.map { " \(Int($0))%" } ?? "")]
+                if let left = Int(f[2]) { parts.append(left < 90 ? "about 1 min left" : "\(Int((Double(left) / 60).rounded())) min left") }
+                s.updateDetail = parts.joined(separator: " · ")
+            }
+        }
+        if s.updating {
+            s.state = .running
+            s.headline = "Updating game"
+            s.detail = s.updateDetail
+            s.step = nil
         }
         return s
     }
@@ -380,14 +459,14 @@ struct GenshinWidgetView: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 5) {
                     Image(systemName: "sparkles").foregroundStyle(Color(red: 0.85, green: 0.47, blue: 0.34))
-                    Text("Genshin").font(.system(size: 14, weight: .bold))
-                    RefreshChip(busy: store.busy).padding(.leading, 3)
+                    Text("Genshin").font(.system(size: 14, weight: .bold)).fixedSize()
+                    RefreshChip(showsLabel: false, busy: store.busy).padding(.leading, 3)
                     if store.acting {
-                        Text("Sending…").font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary).lineLimit(1)
+                        Text("Sending…").font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary).lineLimit(1).layoutPriority(-1)
                     } else if let note = store.note {
-                        Text(note).font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary).lineLimit(1)
+                        Text(note).font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary).lineLimit(1).layoutPriority(-1)
                     } else if !store.busy, let err = store.error {
-                        Text(err).font(.system(size: 9, weight: .semibold)).foregroundStyle(.orange).lineLimit(1)
+                        Text(err).font(.system(size: 9, weight: .semibold)).foregroundStyle(.orange).lineLimit(1).layoutPriority(-1)
                     }
                     Spacer(minLength: 4)
                     MiniButton(id: "run", title: "Run now", symbol: "play.fill", dimmed: store.acting || s.state == .running)
@@ -421,12 +500,28 @@ struct GenshinWidgetView: View {
                         }
                         Text(s.state == .running ? (s.step.map { "\(s.detail) · \($0)" } ?? s.detail) : s.detail)
                             .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
-                        if let line = resinLine(s) {
+                        if s.updating, let pct = s.updatePercent {
+                            ProgressBar(fraction: pct / 100).padding(.top, 3).padding(.trailing, 4)
+                        }
+                        if !s.updating, let line = resinLine(s) {
                             Text(line).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
                         }
                         if let n = nextRun(s, ctx.date), s.state != .running {
                             Text("Next \(dayTime(n.date, ctx.date))" + (n.manual ? " · one-off" : ""))
                                 .font(.system(size: 10)).foregroundStyle(n.manual ? Color.accentColor : .secondary)
+                        }
+                        if s.updateAvailable, let l = s.latestVersion {
+                            HStack(spacing: 5) {
+                                if s.canUpdate {
+                                    MiniButton(id: "update", title: "Update to \(l)", symbol: "arrow.down", dimmed: store.acting)
+                                } else {
+                                    Text("Game \(l) is out").font(.system(size: 10, weight: .semibold)).foregroundStyle(.orange)
+                                }
+                                if let f = s.updateFailed {
+                                    Text(f).font(.system(size: 9)).foregroundStyle(.orange).lineLimit(1)
+                                }
+                            }
+                            .padding(.top, 2)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -444,6 +539,9 @@ struct GenshinWidgetView: View {
                 Button("Refresh") { store.refresh() }
                 Button("Run now on the PC…") { store.confirmRunNow() }
                 Button("Schedule a run…") { store.showSchedule() }
+                if store.status.updateAvailable && store.status.canUpdate {
+                    Button("Update the game on the PC…") { store.confirmUpdate() }
+                }
                 Button("Move under Claude") { WidgetManager.shared.placeDefault(.genshin) }
                 Button("Hide this widget") { WidgetManager.shared.setVisible(.genshin, false) }
                 Button("Quit MacBook Desktop Widget") { NSApp.terminate(nil) }
@@ -517,5 +615,22 @@ struct MiniButton: View {
         .background(GeometryReader { g in
             Color.clear.preference(key: RowFramesKey.self, value: [id: g.frame(in: .global)])
         })
+    }
+}
+
+/// Thin rounded progress bar (0…1), used while the game updates.
+struct ProgressBar: View {
+    let fraction: Double
+
+    var body: some View {
+        GeometryReader { g in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.primary.opacity(0.1))
+                Capsule().fill(Color.green)
+                    .frame(width: max(6, g.size.width * min(1, max(0, fraction))))
+                    .animation(.easeInOut(duration: 0.5), value: fraction)
+            }
+        }
+        .frame(height: 6)
     }
 }

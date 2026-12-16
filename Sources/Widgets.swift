@@ -75,12 +75,15 @@ final class WidgetHostingView: NSHostingView<AnyView>, NSTextFieldDelegate {
                 if kind == .genshin {   // the update button, Run now and Schedule
                     MainActor.assumeIsolated {
                         let store = GenshinStore.shared
-                        let hit = ["refresh", "run", "schedule"].first { store.frames[$0]?.insetBy(dx: -4, dy: -4).contains(p) == true }
+                        var ids = ["refresh", "run", "schedule"]
+                        if store.status.updateAvailable && store.status.canUpdate { ids.append("update") }
+                        let hit = ids.first { store.frames[$0]?.insetBy(dx: -4, dy: -4).contains(p) == true }
                         switch hit {
                         case "refresh": store.refresh()
                         // after this mouse-tracking loop ends, so the dialog gets the next clicks
                         case "run": DispatchQueue.main.async { MainActor.assumeIsolated { store.confirmRunNow() } }
                         case "schedule": DispatchQueue.main.async { MainActor.assumeIsolated { store.showSchedule() } }
+                        case "update": DispatchQueue.main.async { MainActor.assumeIsolated { store.confirmUpdate() } }
                         default: break
                         }
                     }
@@ -466,6 +469,7 @@ struct WidgetToggles: View {
 /// shows "Updating…" beside it while a fetch is running.
 struct RefreshChip: View {
     var id = "refresh"
+    var showsLabel = true      // the Genshin header has no room for "Updating…" next to its buttons
     let busy: Bool
 
     var body: some View {
@@ -478,7 +482,7 @@ struct RefreshChip: View {
                 .background(GeometryReader { g in
                     Color.clear.preference(key: RowFramesKey.self, value: [id: g.frame(in: .global)])
                 })
-            if busy { Text("Updating…").font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary) }
+            if busy && showsLabel { Text("Updating…").font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary).lineLimit(1) }
         }
     }
 }

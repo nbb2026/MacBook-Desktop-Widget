@@ -72,7 +72,21 @@ final class WidgetHostingView: NSHostingView<AnyView>, NSTextFieldDelegate {
             if next.type == .leftMouseUp {
                 var p = convert(event.locationInWindow, from: nil)
                 if !isFlipped { p.y = bounds.height - p.y }
-                if kind == .genshin || kind == .sim {   // the only clickable thing is the update button
+                if kind == .genshin {   // the update button, Run now and Schedule
+                    MainActor.assumeIsolated {
+                        let store = GenshinStore.shared
+                        let hit = ["refresh", "run", "schedule"].first { store.frames[$0]?.insetBy(dx: -4, dy: -4).contains(p) == true }
+                        switch hit {
+                        case "refresh": store.refresh()
+                        // after this mouse-tracking loop ends, so the dialog gets the next clicks
+                        case "run": DispatchQueue.main.async { MainActor.assumeIsolated { store.confirmRunNow() } }
+                        case "schedule": DispatchQueue.main.async { MainActor.assumeIsolated { store.showSchedule() } }
+                        default: break
+                        }
+                    }
+                    return
+                }
+                if kind == .sim {   // the only clickable thing is the update button
                     let sim = kind == .sim
                     MainActor.assumeIsolated {
                         let frame = sim ? SimStore.shared.frames["refresh"] : GenshinStore.shared.frames["refresh"]

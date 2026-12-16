@@ -3,6 +3,8 @@
 // default "winpc"; change with `defaults write io.github.nbb2026.macbookdesktopwidget genshin.host <alias>`).
 // It reads the scheduler's log, the scheduled task's next run time and today's BetterGI log (resin, domain
 // runs, current step). Primogems are shown when a BetterGI script has logged a line "PRIMOGEMS=<number>".
+// Two buttons act on the PC: "Run now" starts the daily scheduled task at once, and "Schedule" registers a
+// one-time task "BetterGI OneDragon Manual" (same script and account as the daily task) at a chosen time.
 
 import SwiftUI
 import AppKit
@@ -17,6 +19,7 @@ struct GenshinStatus {
     var condensed: Int?
     var runs: Int?
     var next: Date?
+    var manual: Date?        // a one-time run scheduled from the widget (or by hand), if any
     var primogems: Int?
     var fates: Int?          // Intertwined Fate
     var primoDate: Date?
@@ -30,6 +33,8 @@ final class GenshinStore: ObservableObject {
     @Published var error: String?
     private var timer: Timer?
     @Published var busy = false           // a fetch is running
+    @Published var acting = false         // Run now / Schedule is talking to the PC
+    @Published var note: String?          // short result of the last action, shown for a few seconds
     var frames: [String: CGRect] = [:]    // button frames in the widget, for click hit-testing
     private var lastTry = Date.distantPast
     private let d = UserDefaults.standard
@@ -47,6 +52,8 @@ final class GenshinStore: ObservableObject {
     $o.sched=@(); if(Test-Path $s){$o.sched=@(Get-Content $s -Tail 12 -Encoding UTF8 | ForEach-Object { "$_" })}
     $t=Get-ScheduledTaskInfo -TaskName 'BetterGI Daily OneDragon' -ErrorAction SilentlyContinue
     if($t){$o.next=$t.NextRunTime.ToString('yyyy-MM-ddTHH:mm:sszzz')}
+    $mt=@(Get-ScheduledTask -TaskName 'BetterGI OneDragon *' -ErrorAction SilentlyContinue | Get-ScheduledTaskInfo | Where-Object { $_.NextRunTime -and $_.NextRunTime -gt (Get-Date) } | Sort-Object NextRunTime)
+    if($mt.Count -gt 0){$o.manual=$mt[0].NextRunTime.ToString('yyyy-MM-ddTHH:mm:sszzz')}
     $logs=@(Get-ChildItem 'E:\BetterGI\log\better-genshin-impact*.log' -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 10)
     if($logs.Count -gt 0){
     $f=$logs[0]; $o.logDate=$f.BaseName.Substring($f.BaseName.Length-8)
@@ -106,6 +113,123 @@ final class GenshinStore: ObservableObject {
         }
     }
 
+    // MARK: Run now / Schedule
+
+    private static let daily = "'BetterGI Daily OneDragon'"
+    private static let manualName = "'BetterGI OneDragon Manual'"
+
+    func confirmRunNow() {
+        guard !acting else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert()
+        a.messageText = "Run the one-dragon routine on the PC now?"
+        a.informativeText = "This starts the daily task straight away; its schedule stays as it is. Genshin opens on the PC with the sound muted until the run ends. The usual checks apply: it waits for w3bot and is skipped if Genshin is already open."
+        a.addButton(withTitle: "Run now")
+        a.addButton(withTitle: "Cancel")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        act("""
+        $n=\(Self.daily)
+        if((Get-ScheduledTask -TaskName $n -ErrorAction Stop).State -eq 'Running'){'BGI-OK:Already running'}
+        else{Start-ScheduledTask -TaskName $n -ErrorAction Stop; 'BGI-OK:Started'}
+        """)
+    }
+
+    func showSchedule() {
+        guard !acting else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        let pending = status.manual.flatMap { $0 > Date() ? $0 : nil }
+        let picker = NSDatePicker(frame: NSRect(x: 0, y: 0, width: 220, height: 28))
+        picker.datePickerStyle = .textFieldAndStepper
+        picker.datePickerElements = [.yearMonthDay, .hourMinute]
+        picker.minDate = Date()
+        let cal = Calendar.current
+        let inAnHour = Date().addingTimeInterval(3600)
+        let m = cal.component(.minute, from: inAnHour)
+        picker.dateValue = pending ?? cal.date(byAdding: .minute, value: (5 - m % 5) % 5, to: inAnHour) ?? inAnHour
+        let f = DateFormatter(); f.dateFormat = "EEE d MMM HH:mm"
+        let a = NSAlert()
+        a.messageText = "Schedule a one-off run"
+        a.informativeText = (pending.map { "A run is already set for \(f.string(from: $0)). Scheduling again replaces it.\n\n" } ?? "")
+            + "Pick a time in this Mac's time zone. It runs the same script as the daily routine, whose schedule is not changed. If the PC is asleep then, it runs when it wakes (up to 6 hours late)."
+        a.accessoryView = picker
+        a.addButton(withTitle: "Schedule")
+        a.addButton(withTitle: "Cancel")
+        if pending != nil { a.addButton(withTitle: "Remove scheduled run") }
+        let r = a.runModal()
+        if r == .alertThirdButtonReturn {
+            act("""
+            Get-ScheduledTask -TaskName 'BetterGI OneDragon *' -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false
+            'BGI-OK:Scheduled run removed'
+            """)
+            return
+        }
+        guard r == .alertFirstButtonReturn else { return }
+        let at = picker.dateValue
+        guard at > Date().addingTimeInterval(30) else { note = "Pick a time in the future"; clearNote(); return }
+        let utc = ISO8601DateFormatter().string(from: at)   // converted to the PC's local time there
+        act("""
+        $ErrorActionPreference='Stop'
+        $d=Get-ScheduledTask -TaskName \(Self.daily)
+        $at=[DateTime]::Parse('\(utc)',[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime()
+        $tr=New-ScheduledTaskTrigger -Once -At $at
+        $tr.EndBoundary=$at.AddHours(6).ToString('s')
+        $set=New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 5) -DeleteExpiredTaskAfter (New-TimeSpan -Days 1)
+        Register-ScheduledTask -TaskName \(Self.manualName) -Action $d.Actions -Principal $d.Principal -Trigger $tr -Settings $set -Force | Out-Null
+        'BGI-OK:Scheduled '+$at.ToString('d MMM HH:mm',[Globalization.CultureInfo]::InvariantCulture)
+        """)
+    }
+
+    private func act(_ script: String) {
+        acting = true
+        note = nil
+        let host = d.string(forKey: "genshin.host") ?? "winpc"
+        Task.detached {
+            let result = Self.run(host: host, script: script, marker: "BGI-OK:")
+            await MainActor.run {
+                self.acting = false
+                switch result {
+                case .success(let text): self.note = text
+                case .failure(let msg): self.note = msg; Store.log("genshin action: \(msg)")
+                }
+                self.clearNote()
+                self.lastTry = .distantPast
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4) { MainActor.assumeIsolated { self.refresh() } }
+            }
+        }
+    }
+
+    private func clearNote() {
+        let shown = note
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
+            MainActor.assumeIsolated { if self.note == shown { self.note = nil } }
+        }
+    }
+
+    /// Pipes an ASCII PowerShell script to the PC; returns the text after `marker` on the last line that has it.
+    nonisolated static func run(host: String, script: String, marker: String) -> Result<String, String> {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+        p.arguments = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", host,
+                       "powershell -NoProfile -Command \"iex ([Console]::In.ReadToEnd())\""]
+        let stdin = Pipe(), stdout = Pipe()
+        p.standardInput = stdin
+        p.standardOutput = stdout
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return .failure("Could not start ssh") }
+        stdin.fileHandleForWriting.write(Data(script.utf8))
+        try? stdin.fileHandleForWriting.close()
+        let killer = DispatchWorkItem { if p.isRunning { p.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 40, execute: killer)
+        let out = stdout.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        killer.cancel()
+        guard let text = String(data: out, encoding: .utf8),
+              let line = text.split(whereSeparator: \.isNewline).last(where: { $0.hasPrefix(marker) }) else {
+            return .failure(p.terminationStatus == 255 ? "PC unreachable" : "The PC did not confirm")
+        }
+        return .success(String(line.dropFirst(marker.count)))
+    }
+
     nonisolated static func query(host: String) -> Result<Data, String> {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
@@ -140,6 +264,7 @@ final class GenshinStore: ObservableObject {
         var s = GenshinStatus()
         s.fetched = fetched
         s.next = (j["next"] as? String).flatMap { iso.date(from: $0) }
+        s.manual = (j["manual"] as? String).flatMap { iso.date(from: $0) }
         s.primogems = j["primogems"] as? Int
         s.fates = j["fates"] as? Int
         if let pd = j["primoDate"] as? String, pd.count == 8 {
@@ -190,11 +315,14 @@ final class GenshinStore: ObservableObject {
         } else if let o = over, let i = startIdx {
             let result = o.msg.dropFirst("Run over:".count).trimmingCharacters(in: CharacterSet(charactersIn: " ."))
             let mins = max(1, Int((o.date.timeIntervalSince(events[i].date) / 60).rounded()))
-            let ok = result == "one-dragon finished" || result == "game closed"
+            // "game closed" within a few minutes means the game quit at login (e.g. server maintenance),
+            // not that the routine finished.
+            let quick = result == "game closed" && o.date.timeIntervalSince(events[i].date) < 180
+            let ok = !quick && (result == "one-dragon finished" || result == "game closed")
             if o.day == pcDay {
                 s.state = ok ? .done : .problem
                 s.headline = ok ? "Done \(time.string(from: o.date))" : "Ended early"
-                s.detail = ok ? "took \(mins) min" : result
+                s.detail = ok ? "took \(mins) min" : (quick ? "game closed after \(mins) min" : result)
             } else {
                 s.state = .notToday
                 s.headline = "Not run yet today"
@@ -254,11 +382,17 @@ struct GenshinWidgetView: View {
                     Image(systemName: "sparkles").foregroundStyle(Color(red: 0.85, green: 0.47, blue: 0.34))
                     Text("Genshin").font(.system(size: 14, weight: .bold))
                     RefreshChip(busy: store.busy).padding(.leading, 3)
-                    Spacer()
-                    if store.busy {
-                    } else if let err = store.error {
+                    if store.acting {
+                        Text("Sending…").font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary).lineLimit(1)
+                    } else if let note = store.note {
+                        Text(note).font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary).lineLimit(1)
+                    } else if !store.busy, let err = store.error {
                         Text(err).font(.system(size: 9, weight: .semibold)).foregroundStyle(.orange).lineLimit(1)
                     }
+                    Spacer(minLength: 4)
+                    MiniButton(id: "run", title: "Run now", symbol: "play.fill", dimmed: store.acting || s.state == .running)
+                    MiniButton(id: "schedule", title: "Schedule", symbol: "clock", dimmed: store.acting,
+                               highlighted: s.manual.map { $0 > ctx.date } ?? false)
                 }
                 Spacer(minLength: 6)
                 HStack(alignment: .top, spacing: 10) {
@@ -290,8 +424,9 @@ struct GenshinWidgetView: View {
                         if let line = resinLine(s) {
                             Text(line).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
                         }
-                        if let n = s.next, s.state != .running {
-                            Text("Next \(dayTime(n, ctx.date))").font(.system(size: 10)).foregroundStyle(.secondary)
+                        if let n = nextRun(s, ctx.date), s.state != .running {
+                            Text("Next \(dayTime(n.date, ctx.date))" + (n.manual ? " · one-off" : ""))
+                                .font(.system(size: 10)).foregroundStyle(n.manual ? Color.accentColor : .secondary)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -307,6 +442,8 @@ struct GenshinWidgetView: View {
             }
             .contextMenu {
                 Button("Refresh") { store.refresh() }
+                Button("Run now on the PC…") { store.confirmRunNow() }
+                Button("Schedule a run…") { store.showSchedule() }
                 Button("Move under Claude") { WidgetManager.shared.placeDefault(.genshin) }
                 Button("Hide this widget") { WidgetManager.shared.setVisible(.genshin, false) }
                 Button("Quit MacBook Desktop Widget") { NSApp.terminate(nil) }
@@ -321,6 +458,17 @@ struct GenshinWidgetView: View {
         case .waiting, .skipped: return .orange
         case .problem: return .red
         case .notToday, .unknown: return Color.primary.opacity(0.25)
+        }
+    }
+
+    /// The sooner of the daily run and a one-off run.
+    func nextRun(_ s: GenshinStatus, _ now: Date) -> (date: Date, manual: Bool)? {
+        let manual = s.manual.flatMap { $0 > now ? $0 : nil }
+        switch (s.next, manual) {
+        case let (n?, m?): return m < n ? (m, true) : (n, false)
+        case let (n?, nil): return (n, false)
+        case let (nil, m?): return (m, true)
+        default: return nil
         }
     }
 
@@ -345,5 +493,29 @@ struct GenshinWidgetView: View {
         if let t = cal.date(byAdding: .day, value: 1, to: now), cal.isDate(d, inSameDayAs: t) { return "tomorrow \(time)" }
         f.dateFormat = "d MMM HH:mm"
         return f.string(from: d)
+    }
+}
+
+/// Small labelled button for the Genshin header. Like CardButton it only reports its frame; the hosting view
+/// hit-tests the click.
+struct MiniButton: View {
+    let id: String
+    let title: String
+    let symbol: String
+    var dimmed = false
+    var highlighted = false
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: symbol).font(.system(size: 8, weight: .bold))
+            Text(title).font(.system(size: 10, weight: .semibold))
+        }
+        .foregroundStyle(highlighted ? Color.accentColor : Color.primary.opacity(dimmed ? 0.35 : 0.75))
+        .padding(.horizontal, 7).frame(height: 20)
+        .background(Capsule().fill(highlighted ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.08)))
+        .fixedSize()
+        .background(GeometryReader { g in
+            Color.clear.preference(key: RowFramesKey.self, value: [id: g.frame(in: .global)])
+        })
     }
 }

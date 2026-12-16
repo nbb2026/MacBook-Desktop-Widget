@@ -4,12 +4,12 @@ Desktop widgets for macOS that sit right alongside the system widgets (Clock, We
 
 | Widget | What it shows |
 |---|---|
-| **Claude** | Your Claude plan usage (5-hour session limit, weekly limit, and per-model weekly limits such as Fable) as rings with time until reset, and every running Claude Code session with a pulsing dot while it is working. The session list scrolls; click a session to select it, double-click (or Return) to open it in the Claude desktop app, and use the up / down arrow keys to move the selection |
+| **Claude** | The Mac's memory (RAM) in use, and your Claude plan usage (5-hour session limit, weekly limit, and per-model weekly limits such as Fable) as rings with time until reset, and every running Claude Code session with a pulsing dot while it is working. The session list scrolls; click a session to select it, double-click (or Return) to open it in the Claude desktop app, and use the up / down arrow keys to move the selection |
 | **Recent Files** | Your 7 most recently opened PowerPoint files (left) and PDFs (right) with folder and time; double-click (or Return twice) to open one, Return to rename it in place |
 | **Genshin** | Status of the daily BetterGI run on a Windows PC (read over ssh), resin left, next run, and the Primogem count |
 | **Folder Tree** | Any folder as a left-to-right tree: its contents on the left, and each folder you click branches out into its subfolders and files on the right |
 | **Simulation** | Progress of a batch of Monte-Carlo runs on a Windows PC, read over ssh: runs finished per engine (Java on the CPU, Python on the GPU), the run in progress, and when the batch should finish |
-| **Footprints** | The places you have been, lit up on a world map, with the number of countries, provinces / states and cities; click it for a full map you can pan and zoom, your cities grouped by country and province, and a search box to add more |
+| **Footprints** | The places you have been, shaded in blue on a world map, with the number of countries, provinces / states and cities; click it for a full map you can pan and zoom, your cities grouped by country and province, and a search box to add more |
 
 - Cards live on the desktop-widget layer: above the wallpaper, below app windows, on every Space.
 - Drag a card anywhere and it snaps to the macOS widget grid; positions are remembered.

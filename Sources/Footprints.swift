@@ -163,6 +163,8 @@ final class FootStore: ObservableObject {
 
     /// The small map. A MapKit snapshot shows at most about 180° of longitude, so the world is stitched from
     /// three 120° snapshots, drawn at 2x for the Retina screen, with a glowing dot per city.
+    private var areaCache: [FootArea]?                  // areas.json, read once for the card's map
+
     func renderMini() {
         let rect = Self.miniRect
         let out = NSSize(width: Self.miniSize.width * 2, height: Self.miniSize.height * 2)
@@ -171,8 +173,10 @@ final class FootStore: ObservableObject {
         let shotW: CGFloat = 400
         let shotH = shotW * CGFloat(rect.height / partW)     // same shape as the part, so MapKit keeps it exactly
         var images = [NSImage?](repeating: nil, count: parts)
-        var left = parts
+        var left = parts + 1                                  // the snapshots, and the areas
         let points = cities.map(\.coordinate)
+        var shapes: [[[CLLocationCoordinate2D]]] = []         // each visited city's area: polygons of rings
+        var spots: [CLLocationCoordinate2D] = []              // places with no area outline: a small blue mark
 
         func finish() {
             let img = NSImage(size: out)
@@ -184,21 +188,48 @@ final class FootStore: ObservableObject {
             }
             NSColor.black.withAlphaComponent(0.25).setFill()
             NSRect(origin: .zero, size: out).fill(using: .sourceAtop)
-            for c in points {
-                // Same Web-Mercator projection as the map, measured in the map rect; NSImage is bottom-left based.
+            // Same Web-Mercator projection as the map, measured in the map rect; NSImage is bottom-left based.
+            func project(_ c: CLLocationCoordinate2D) -> NSPoint {
                 let m = MKMapPoint(c)
                 var x = (m.x - rect.minX) / rect.width
                 if x < 0 { x += 1 }
-                let y = (m.y - rect.minY) / rect.height
-                guard y >= 0, y <= 1 else { continue }
-                let p = NSPoint(x: CGFloat(x) * out.width, y: out.height - CGFloat(y) * out.height)
-                Self.dotNS.withAlphaComponent(0.35).setFill()
-                NSBezierPath(ovalIn: NSRect(x: p.x - 7, y: p.y - 7, width: 14, height: 14)).fill()
-                NSColor(red: 1, green: 0.38, blue: 0.33, alpha: 1).setFill()
-                NSBezierPath(ovalIn: NSRect(x: p.x - 2.6, y: p.y - 2.6, width: 5.2, height: 5.2)).fill()
+                return NSPoint(x: CGFloat(x) * out.width, y: out.height - CGFloat((m.y - rect.minY) / rect.height) * out.height)
+            }
+            let fill = Self.areaNS.withAlphaComponent(0.55), edge = NSColor(red: 0.45, green: 0.70, blue: 1, alpha: 0.9)
+            for polys in shapes {
+                let path = NSBezierPath()
+                path.windingRule = .evenOdd
+                for ring in polys where ring.count > 2 {
+                    path.move(to: project(ring[0]))
+                    for c in ring.dropFirst() { path.line(to: project(c)) }
+                    path.close()
+                }
+                fill.setFill(); path.fill()
+                edge.setStroke(); path.lineWidth = 1.4; path.stroke()      // keeps a small city visible
+            }
+            for c in spots {
+                let p = project(c)
+                fill.setFill()
+                NSBezierPath(rect: NSRect(x: p.x - 1.5, y: p.y - 1.5, width: 3, height: 3)).fill()
             }
             img.unlockFocus()
             mini = img
+        }
+
+        let cached = areaCache
+        Task.detached {
+            let areas = cached ?? FootArea.load()
+            var found: [Int] = [], none: [CLLocationCoordinate2D] = []
+            for c in points {
+                if let i = FootArea.find(c, in: areas) { if !found.contains(i) { found.append(i) } } else { none.append(c) }
+            }
+            let polys = found.flatMap { areas[$0].rings }, missing = none
+            await MainActor.run {
+                self.areaCache = areas
+                shapes = polys; spots = missing
+                left -= 1
+                if left == 0 { finish() }
+            }
         }
 
         for i in 0..<parts {

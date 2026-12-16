@@ -11,9 +11,9 @@ Inputs (download them yourself, the app does not):
                                                                      closer fit of the filled areas; ~370 files)
 
   * Optional, for filled areas outside China: geoBoundaries district outlines (ADM2), one file per
-    country, e.g. USA (counties, public domain), MYS and IDN (CC BY 3.0, www.geoboundaries.org):
+    country (www.geoboundaries.org; each file names its licence, most are public domain or CC BY):
       https://www.geoboundaries.org/api/current/gbOpen/<ISO3>/ADM2/   (its simplifiedGeometryGeoJSON link)
-    For a city-state, the country file (ADM0) instead, e.g. SGP (ODbL). Put them in one folder and pass it
+    For a city-state, the country file (ADM0) instead. Put them in one folder and pass it
     with --districts.
 
 Usage:
@@ -32,7 +32,7 @@ import json
 import os
 import sys
 
-CITY_STATES = {"SGP"}            # filled whole from Natural Earth unless --districts has a finer outline
+CITY_STATES = {"SGP", "MCO", "VAT", "SMR", "LIE", "AND", "MLT", "BHR"}            # filled whole from Natural Earth unless --districts has a finer outline
                                  # (Hong Kong and Macau come whole from DataV)
 TOLERANCE = {"country": 0.02, "province": 0.005, "city": 0.004}   # degrees
 

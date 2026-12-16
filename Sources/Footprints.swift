@@ -222,7 +222,6 @@ final class FootStore: ObservableObject {
             w.titlebarAppearsTransparent = true
             w.isReleasedWhenClosed = false
             w.minSize = NSSize(width: 820, height: 520)
-            w.appearance = NSAppearance(named: .darkAqua)
             w.contentView = NSHostingView(rootView: FootprintsView(store: self))
             w.setFrameAutosaveName("Footprints")
             if w.frame.origin == .zero { w.center() }
@@ -313,8 +312,10 @@ struct FootprintsWidgetView: View {
 struct FootprintsView: View {
     @ObservedObject var store: FootStore
 
+    @Environment(\.colorScheme) var scheme   // follows the system: white in Light Mode, navy in Dark Mode
     static let navy = Color(red: 0.09, green: 0.11, blue: 0.19)
-    static let gold = Color(red: 1.0, green: 0.82, blue: 0.35)
+    var panel: Color { scheme == .dark ? Self.navy : .white }
+    var gold: Color { scheme == .dark ? Color(red: 1.0, green: 0.82, blue: 0.35) : Color(red: 0.86, green: 0.47, blue: 0.0) }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -332,9 +333,8 @@ struct FootprintsView: View {
             .mapStyle(.standard(elevation: .flat, emphasis: .muted, pointsOfInterest: .excludingAll))
             .mapControls { MapZoomStepper(); MapCompass() }
 
-            sidebar.frame(width: 320).background(Self.navy)
+            sidebar.frame(width: 320).background(panel)
         }
-        .preferredColorScheme(.dark)
     }
 
     var sidebar: some View {
@@ -364,7 +364,7 @@ struct FootprintsView: View {
                     if store.searching { ProgressView().controlSize(.small) }
                 }
                 .padding(.horizontal, 10).padding(.vertical, 7)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.07)))
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.06)))
                 if let err = store.searchError { Text(err).font(.system(size: 10)).foregroundStyle(.orange) }
                 ForEach(store.results) { r in
                     Button {
@@ -391,7 +391,7 @@ struct FootprintsView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     ForEach(store.grouped, id: \.country) { g in
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(g.regions.first?.cities.first?.code == "CN" ? "中国" : g.country).font(.system(size: 13, weight: .bold)).foregroundStyle(Self.gold)
+                            Text(g.regions.first?.cities.first?.code == "CN" ? "中国" : g.country).font(.system(size: 13, weight: .bold)).foregroundStyle(gold)
                             ForEach(g.regions, id: \.region) { r in
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(r.cities.first?.displayRegion ?? r.region).font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
@@ -421,7 +421,7 @@ struct FootprintsView: View {
     }
 
     func big(_ n: Int) -> some View {
-        Text("\(n)").font(.system(size: 24, weight: .bold, design: .rounded).monospacedDigit()).foregroundStyle(Self.gold)
+        Text("\(n)").font(.system(size: 24, weight: .bold, design: .rounded).monospacedDigit()).foregroundStyle(gold)
     }
 }
 

@@ -13,7 +13,8 @@ Inputs (download them yourself, the app does not):
   * Optional, for filled areas outside China: geoBoundaries district outlines (ADM2), one file per
     country, e.g. USA (counties, public domain), MYS and IDN (CC BY 3.0, www.geoboundaries.org):
       https://www.geoboundaries.org/api/current/gbOpen/<ISO3>/ADM2/   (its simplifiedGeometryGeoJSON link)
-    Put them in one folder and pass it with --districts.
+    For a city-state, the country file (ADM0) instead, e.g. SGP (ODbL). Put them in one folder and pass it
+    with --districts.
 
 Usage:
   python3 tools/footprints_boundaries.py NE_COUNTRIES.geojson DATAV_FOLDER [OUTPUT] [--districts FOLDER]
@@ -31,7 +32,8 @@ import json
 import os
 import sys
 
-CITY_STATES = {"SGP"}            # filled whole (Hong Kong and Macau come whole from DataV)
+CITY_STATES = {"SGP"}            # filled whole from Natural Earth unless --districts has a finer outline
+                                 # (Hong Kong and Macau come whole from DataV)
 TOLERANCE = {"country": 0.02, "province": 0.005, "city": 0.004}   # degrees
 
 
@@ -176,7 +178,7 @@ def main():
         for f in json.load(open(path))["features"]:
             areas.append(area("city", f["properties"].get("shapeName"), f["geometry"], 0.001))
     for f in json.load(open(ne))["features"]:
-        if f["properties"].get("ADM0_A3") in CITY_STATES:
+        if f["properties"].get("ADM0_A3") in CITY_STATES and not any(a and a["n"] == f["properties"].get("NAME") for a in areas):
             areas.append(area("city", f["properties"].get("NAME"), f["geometry"], 0))
     areas = [a for a in areas if a]
     adest = os.path.join(os.path.dirname(dest), "areas.json")

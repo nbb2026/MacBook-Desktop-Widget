@@ -16,7 +16,11 @@ struct FootCity: Codable, Identifiable, Equatable, Hashable {
     var code: String         // ISO country code, for the continent
     var lat: Double
     var lon: Double
+    var local: String? = nil         // the name in the local language; shown for places in China
+    var localRegion: String? = nil
     var id: String { "\(code)|\(region)|\(name)" }
+    var display: String { code == "CN" ? (local ?? name) : name }
+    var displayRegion: String { code == "CN" ? (localRegion ?? region) : region }
     var coordinate: CLLocationCoordinate2D { CLLocationCoordinate2D(latitude: lat, longitude: lon) }
 }
 
@@ -74,6 +78,23 @@ final class FootStore: ObservableObject {
         guard !cities.contains(where: { $0.id == c.id }) else { return }
         cities.append(c)
         save()
+        if c.code == "CN", c.local == nil { addChineseName(c) }
+    }
+
+    /// Places in China are shown with their Chinese names: ask Apple Maps for the name in Chinese.
+    private func addChineseName(_ c: FootCity) {
+        CLGeocoder().reverseGeocodeLocation(CLLocation(latitude: c.lat, longitude: c.lon),
+                                            preferredLocale: Locale(identifier: "zh_CN")) { marks, _ in
+            guard let p = marks?.first else { return }
+            let name = p.locality ?? p.subAdministrativeArea
+            let region = p.administrativeArea
+            MainActor.assumeIsolated {
+                guard let i = self.cities.firstIndex(where: { $0.id == c.id }) else { return }
+                if let name { self.cities[i].local = name }
+                if let region { self.cities[i].localRegion = region }
+                self.save()
+            }
+        }
     }
 
     func remove(_ c: FootCity) {
@@ -299,7 +320,7 @@ struct FootprintsView: View {
         HStack(spacing: 0) {
             Map(position: $store.position) {
                 ForEach(store.cities) { c in
-                    Annotation(c.name, coordinate: c.coordinate, anchor: .center) {
+                    Annotation(c.display, coordinate: c.coordinate, anchor: .center) {
                         ZStack {
                             Circle().fill(FootStore.lit.opacity(0.25)).frame(width: 18, height: 18)
                             Circle().fill(FootStore.lit).frame(width: 8, height: 8)
@@ -370,19 +391,19 @@ struct FootprintsView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     ForEach(store.grouped, id: \.country) { g in
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(g.country).font(.system(size: 13, weight: .bold)).foregroundStyle(Self.gold)
+                            Text(g.regions.first?.cities.first?.code == "CN" ? "中国" : g.country).font(.system(size: 13, weight: .bold)).foregroundStyle(Self.gold)
                             ForEach(g.regions, id: \.region) { r in
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text(r.region).font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                                    Text(r.cities.first?.displayRegion ?? r.region).font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
                                     FlowRow(items: r.cities) { c in
-                                        Text(c.name)
+                                        Text(c.display)
                                             .font(.system(size: 11))
                                             .padding(.horizontal, 7).padding(.vertical, 3)
                                             .background(Capsule().fill(FootStore.lit.opacity(0.18)))
                                             .onTapGesture(count: 1) {
                                                 store.position = .camera(MapCamera(centerCoordinate: c.coordinate, distance: 800_000))
                                             }
-                                            .contextMenu { Button("Remove \(c.name)") { store.remove(c) } }
+                                            .contextMenu { Button("Remove \(c.display)") { store.remove(c) } }
                                     }
                                 }
                             }

@@ -118,7 +118,7 @@ def area(kind, name, geometry, tol):
     """One filled area: its polygons, each a list of rings (outer first, then holes), simplified."""
     polys = []
     for poly in polygons(geometry):
-        rings = [[round(v, 3) for p in simplify([tuple(q[:2]) for q in r], tol) for v in p] for r in poly]
+        rings = [[round(v, 4) for p in simplify([tuple(q[:2]) for q in r], tol) for v in p] for r in poly]
         rings = [r for r in rings if len(r) >= 8]                 # 4 points or more
         if rings:
             polys.append(rings)
@@ -146,11 +146,11 @@ def main():
     for path in sorted(glob.glob(os.path.join(datav, "[1-9][1-9]0000_full.json"))):
         covered.add(os.path.basename(path)[:2])
         for f in json.load(open(path))["features"]:
-            areas.append(area("city", f["properties"].get("name"), f["geometry"], TOLERANCE["city"]))
+            areas.append(area("city", f["properties"].get("name"), f["geometry"], 0))   # full detail: the fill edge sits on Apple's border
     for f in json.load(open(os.path.join(datav, "100000_full.json")))["features"]:
         code = str(f["properties"].get("adcode", ""))
         if f["properties"].get("level") == "province" and code[:2] not in covered:
-            areas.append(area("city", f["properties"].get("name"), f["geometry"], TOLERANCE["city"]))
+            areas.append(area("city", f["properties"].get("name"), f["geometry"], 0))   # full detail: the fill edge sits on Apple's border
     areas = [a for a in areas if a]
     adest = os.path.join(os.path.dirname(dest), "areas.json")
 

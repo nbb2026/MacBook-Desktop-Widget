@@ -7,6 +7,8 @@ Inputs (download them yourself, the app does not):
   * Aliyun DataV GeoAtlas, China:
       https://geo.datav.aliyun.com/areas_v3/bound/100000_full.json   (provinces)
       https://geo.datav.aliyun.com/areas_v3/bound/<code>_full.json   (the cities of one province, e.g. 510000)
+      https://geo.datav.aliyun.com/areas_v3/bound/<code>.json        (optional: one city, e.g. 341100, for a
+                                                                     closer fit of the filled areas; ~370 files)
 
 Usage:
   python3 tools/footprints_boundaries.py NE_COUNTRIES.geojson DATAV_FOLDER [OUTPUT]
@@ -142,15 +144,22 @@ def main():
         cities += shared_borders(within, TOLERANCE["city"])      # borders between the cities of one province
     # Filled areas for the map's Areas mode: each city of China (prefecture level; Beijing, Tianjin,
     # Shanghai, Chongqing, Hong Kong, Macau and Taiwan whole).
+    def finest(code, geometry):
+        """A city's own file (<adcode>.json, about 3x finer) if it was downloaded, else the given outline."""
+        own = os.path.join(datav, f"{code}.json")
+        if os.path.exists(own):
+            return json.load(open(own))["features"][0]["geometry"]
+        return geometry
+
     areas, covered = [], set()
     for path in sorted(glob.glob(os.path.join(datav, "[1-9][1-9]0000_full.json"))):
         covered.add(os.path.basename(path)[:2])
         for f in json.load(open(path))["features"]:
-            areas.append(area("city", f["properties"].get("name"), f["geometry"], 0))   # full detail: the fill edge sits on Apple's border
+            areas.append(area("city", f["properties"].get("name"), finest(f["properties"].get("adcode"), f["geometry"]), 0))   # full detail: the fill edge sits on Apple's border
     for f in json.load(open(os.path.join(datav, "100000_full.json")))["features"]:
         code = str(f["properties"].get("adcode", ""))
         if f["properties"].get("level") == "province" and code[:2] not in covered:
-            areas.append(area("city", f["properties"].get("name"), f["geometry"], 0))   # full detail: the fill edge sits on Apple's border
+            areas.append(area("city", f["properties"].get("name"), finest(f["properties"].get("adcode"), f["geometry"]), 0))   # full detail: the fill edge sits on Apple's border
     areas = [a for a in areas if a]
     adest = os.path.join(os.path.dirname(dest), "areas.json")
 

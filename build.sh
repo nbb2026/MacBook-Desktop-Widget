@@ -5,7 +5,7 @@
 # Needs only the Xcode Command Line Tools (xcode-select --install).
 set -e
 cd "$(dirname "$0")"
-VERSION=${VERSION:-2.6.0}
+VERSION=${VERSION:-2.7.0}
 APP="build/MacBook Desktop Widget.app"
 rm -rf build && mkdir -p "$APP/Contents/MacOS"
 

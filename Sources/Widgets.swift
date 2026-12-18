@@ -1,5 +1,6 @@
 // Shared desktop-widget plumbing: the borderless window on the desktop-widget layer, click / drag / keyboard
-// handling, placement next to the system widgets, snapping to the 180pt widget grid, and show/hide per widget.
+// handling, placement next to the system widgets, snapping (to the 180pt widget grid and the edges of other cards)
+// while dragging, and show/hide per widget.
 
 import SwiftUI
 import AppKit
@@ -29,10 +30,96 @@ enum WidgetKind: String, CaseIterable, Identifiable {
     }
 }
 
-// White card like Calendar / Reminders; dark grey in Dark Mode.
+// White card like Calendar / Reminders; dark grey in Dark Mode. See-through while another app is in front:
+// the blurred wallpaper then comes from the glass view behind the card (see `WidgetManager.show`).
 struct CardBackground: View {
     @Environment(\.colorScheme) var scheme
-    var body: some View { scheme == .dark ? Color(white: 0.13) : Color.white }
+    @Environment(\.cardDimmed) var dimmed
+    var body: some View {
+        if dimmed {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .fill(Color.white.opacity(0.04))
+                .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Color.white.opacity(0.22), lineWidth: 1))
+        } else {
+            scheme == .dark ? Color(white: 0.13) : Color.white
+        }
+    }
+}
+
+private struct CardDimmedKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+    var cardDimmed: Bool {
+        get { self[CardDimmedKey.self] }
+        set { self[CardDimmedKey.self] = newValue }
+    }
+}
+
+/// Like the system widgets with the Automatic widget style: full colour while the desktop is in front,
+/// see-through and monochrome while another app is.
+@MainActor
+final class DesktopFocus: ObservableObject {
+    static let shared = DesktopFocus()
+    @Published private(set) var dimmed = false
+    private var timer: Timer?
+
+    func start() {
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { DesktopFocus.shared.update() }
+        }
+        // While Finder is active, opening a Finder window or clicking the wallpaper changes no app: look again.
+        timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.finder" { DesktopFocus.shared.update() }
+            }
+        }
+        update()
+    }
+
+    func update() {
+        let dim: Bool
+        if let front = NSWorkspace.shared.frontmostApplication {
+            if front.processIdentifier == getpid() { dim = false }   // a card or our own window was clicked
+            else if front.bundleIdentifier == "com.apple.finder" { dim = frontWindowOwner() == front.processIdentifier }
+            else { dim = true }
+        } else { dim = false }
+        guard dim != dimmed else { return }
+        withAnimation(.easeInOut(duration: 0.3)) { dimmed = dim }
+        WidgetManager.shared.setGlass(dim)
+    }
+
+    /// The process owning the frontmost ordinary window (not the desktop, menu bar or our cards).
+    private func frontWindowOwner() -> pid_t? {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        for w in list where (w[kCGWindowLayer as String] as? Int) == 0 && (w[kCGWindowAlpha as String] as? Double ?? 1) > 0 {
+            guard let b = w[kCGWindowBounds as String] as? [String: CGFloat], (b["Width"] ?? 0) > 60, (b["Height"] ?? 0) > 60 else { continue }
+            return w[kCGWindowOwnerPID as String] as? pid_t
+        }
+        return nil
+    }
+}
+
+/// Every card goes through this: white text and no colour while dimmed, like the system widgets.
+struct CardChrome: View {
+    @ObservedObject var focus = DesktopFocus.shared
+    @Environment(\.colorScheme) var scheme
+    let content: AnyView
+    var body: some View {
+        let card = content
+            .environment(\.cardDimmed, focus.dimmed)
+            .environment(\.colorScheme, focus.dimmed ? .dark : scheme)
+        ZStack {
+            card.saturation(focus.dimmed ? 0 : 1)
+            if focus.dimmed {
+                // Grey on glass reads poorly: add a copy on top to lift the greys (rings, dots) towards white.
+                // Adding leaves the transparent parts transparent. The copy takes no clicks.
+                card.saturation(0).blendMode(.plusLighter).opacity(0.6)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+        }
+        .compositingGroup()
+    }
 }
 
 final class WidgetWindow: NSWindow {
@@ -40,7 +127,7 @@ final class WidgetWindow: NSWindow {
     override var canBecomeKey: Bool { true }   // right-click menus and keyboard focus
 }
 
-// Left-drag (more than 4pt) moves the widget, then it snaps to the grid. For the Recent Files widget a click
+// Left-drag (more than 4pt) moves the widget, with an outline showing where it will snap to. For the Recent Files widget a click
 // selects a row, a double-click opens it, a click on the selected row or Return renames it (Return twice opens),
 // and the arrow keys / Esc work once it has been clicked.
 // The Folder Tree widget also takes the scroll wheel, and Return to rename the selected item.
@@ -137,12 +224,26 @@ final class WidgetHostingView: NSHostingView<AnyView>, NSTextFieldDelegate {
             }
             let now = NSEvent.mouseLocation
             if hypot(now.x - start.x, now.y - start.y) > 4 {
-                win.performDrag(with: event)
-                let k = kind
-                MainActor.assumeIsolated { WidgetManager.shared.scheduleSnap(k) }
+                dragWindow(win, from: start)
                 return
             }
         }
+    }
+
+    /// Moves the card with the mouse while an outline shows where it will land; on release it slides there.
+    private func dragWindow(_ win: NSWindow, from start: NSPoint) {
+        let origin = win.frame.origin, k = kind
+        func follow() {
+            let m = NSEvent.mouseLocation
+            win.setFrameOrigin(NSPoint(x: origin.x + m.x - start.x, y: origin.y + m.y - start.y))
+            MainActor.assumeIsolated { WidgetManager.shared.dragMoved(k) }
+        }
+        follow()
+        while let next = win.nextEvent(matching: [.leftMouseUp, .leftMouseDragged]) {
+            follow()
+            if next.type == .leftMouseUp { break }
+        }
+        MainActor.assumeIsolated { WidgetManager.shared.dragEnded(k) }
     }
 
     // MARK: Folder Tree: scrolling and renaming
@@ -306,6 +407,27 @@ final class WidgetManager: ObservableObject {
     let cell: CGFloat = 180
     private(set) var windows: [WidgetKind: WidgetWindow] = [:]
     private var snapWork: [WidgetKind: DispatchWorkItem] = [:]
+    private var glasses: [WidgetKind: NSVisualEffectView] = [:]
+
+    /// A rounded-rect mask (22pt corners) that stretches to any card size.
+    static let cardMask: NSImage = {
+        let r: CGFloat = 22, size = NSSize(width: r * 2 + 1, height: r * 2 + 1)
+        let img = NSImage(size: size, flipped: false) { rect in
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: r, yRadius: r).fill()
+            return true
+        }
+        img.capInsets = NSEdgeInsets(top: r, left: r, bottom: r, right: r)
+        img.resizingMode = .stretch
+        return img
+    }()
+
+    func setGlass(_ on: Bool) {
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.3
+            for g in glasses.values { g.animator().alphaValue = on ? 1 : 0 }
+        }
+    }
 
     func isVisible(_ kind: WidgetKind) -> Bool {
         UserDefaults.standard.object(forKey: "show.\(kind.rawValue)") as? Bool ?? true
@@ -318,6 +440,7 @@ final class WidgetManager: ObservableObject {
     }
 
     func start() {
+        DesktopFocus.shared.start()
         for kind in WidgetKind.allCases where isVisible(kind) { show(kind) }   // Claude first: PowerPoint goes under it
     }
 
@@ -334,12 +457,27 @@ final class WidgetManager: ObservableObject {
         case .sim: view = AnyView(SimulationWidgetView(store: SimStore.shared))
         case .foot: view = AnyView(FootprintsWidgetView(store: FootStore.shared))
         }
-        let host = WidgetHostingView(rootView: view)
+        let host = WidgetHostingView(rootView: AnyView(CardChrome(content: view)))
         host.kind = kind
         let w = WidgetWindow(contentRect: NSRect(origin: .zero, size: kind.size),
                              styleMask: [.borderless], backing: .buffered, defer: false)
         w.kind = kind
-        w.contentView = host
+        // The glass (blurred wallpaper) under the card, shown while another app is in front.
+        let box = NSView(frame: NSRect(origin: .zero, size: kind.size))
+        let glass = NSVisualEffectView(frame: box.bounds.insetBy(dx: 8, dy: 8))
+        glass.material = .hudWindow
+        glass.blendingMode = .behindWindow
+        glass.state = .active
+        glass.appearance = NSAppearance(named: .darkAqua)
+        glass.maskImage = Self.cardMask
+        glass.autoresizingMask = [.width, .height]
+        glass.alphaValue = DesktopFocus.shared.dimmed ? 1 : 0
+        host.frame = box.bounds
+        host.autoresizingMask = [.width, .height]
+        box.addSubview(glass)
+        box.addSubview(host)
+        glasses[kind] = glass
+        w.contentView = box
         w.isOpaque = false
         w.backgroundColor = .clear
         w.hasShadow = false
@@ -431,25 +569,94 @@ final class WidgetManager: ObservableObject {
         setTopLeft(kind, ox, oy)
     }
 
-    /// After a drag, snap onto the same 180pt grid the system widgets use.
+    // MARK: Snapping
+
+    private var ghost: NSWindow?
+
+    /// The visible area of the screen the rect is mostly on, in CoreGraphics coordinates.
+    private func visibleArea(for r: CGRect) -> CGRect {
+        let mid = NSPoint(x: r.midX, y: screenHeight - r.midY)
+        let s = NSScreen.screens.first { $0.frame.contains(mid) } ?? NSScreen.screens.first
+        guard let v = s?.visibleFrame else { return r }
+        return CGRect(x: v.minX, y: screenHeight - v.maxY, width: v.width, height: v.height)
+    }
+
+    /// Where a card at `r` should land: on the 180pt grid of the system widgets, or lined up with an edge of
+    /// another card, a system widget or the screen, whichever is nearest; never overlapping anything, and on screen.
+    func snapTarget(_ kind: WidgetKind, _ r: CGRect) -> CGRect {
+        let sys = systemWidgets().map(\.rect)
+        let others = obstacles(except: kind)
+        let area = visibleArea(for: r)
+        let ox = sys.map(\.minX).min() ?? 8, oy = sys.map(\.minY).min() ?? 41
+        let w = r.width, h = r.height
+        var xs: [CGFloat] = [area.minX, area.maxX - w], ys: [CGFloat] = [area.minY, area.maxY - h]
+        for k in -12...12 { xs.append(ox + CGFloat(k) * cell); ys.append(oy + CGFloat(k) * cell) }
+        for o in others {   // beside it (windows include the 8pt inset, so cards end up 16pt apart) or edge-aligned
+            xs += [o.minX, o.maxX, o.minX - w, o.maxX - w]
+            ys += [o.minY, o.maxY, o.minY - h, o.maxY - h]
+        }
+        // Closest coordinates first; then the nearest rect that is on screen and free.
+        let cx = xs.filter { $0 >= area.minX - 1 && $0 + w <= area.maxX + 1 }.sorted { abs($0 - r.minX) < abs($1 - r.minX) }
+        let cy = ys.filter { $0 >= area.minY - 1 && $0 + h <= area.maxY + 1 }.sorted { abs($0 - r.minY) < abs($1 - r.minY) }
+        var best: CGRect?, bestD = CGFloat.infinity
+        for x in cx.prefix(24) {
+            for y in cy.prefix(24) {
+                let d = hypot(x - r.minX, y - r.minY)
+                guard d < bestD else { continue }
+                let c = CGRect(x: x, y: y, width: w, height: h)
+                if others.contains(where: { $0.insetBy(dx: 10, dy: 10).intersects(c) }) { continue }
+                best = c; bestD = d
+            }
+        }
+        return best ?? r
+    }
+
+    func dragMoved(_ kind: WidgetKind) {
+        guard let w = windows[kind] else { return }
+        let t = snapTarget(kind, cgRect(w))
+        let frame = NSRect(x: t.minX, y: screenHeight - t.maxY, width: t.width, height: t.height)
+        let g = ghost ?? makeGhost()
+        g.setFrame(frame, display: true)
+        if !g.isVisible { g.order(.below, relativeTo: w.windowNumber) }
+    }
+
+    func dragEnded(_ kind: WidgetKind) {
+        ghost?.orderOut(nil)
+        guard let w = windows[kind] else { return }
+        let t = snapTarget(kind, cgRect(w))
+        let frame = NSRect(x: t.minX, y: screenHeight - t.maxY, width: t.width, height: t.height)
+        if frame != w.frame { w.setFrame(frame, display: true, animate: true) }
+    }
+
+    /// The landing outline: a translucent rounded card, the same size as the dragged one.
+    private func makeGhost() -> NSWindow {
+        let g = NSWindow(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: false)
+        g.isOpaque = false
+        g.backgroundColor = .clear
+        g.hasShadow = false
+        g.ignoresMouseEvents = true
+        g.isReleasedWhenClosed = false
+        g.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
+        g.collectionBehavior = [.canJoinAllSpaces, .ignoresCycle]
+        g.contentView = NSHostingView(rootView:
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .fill(Color.primary.opacity(0.10))
+                .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.35), style: StrokeStyle(lineWidth: 1.5, dash: [6, 4])))
+                .padding(8))
+        ghost = g
+        return g
+    }
+
+    /// At launch: a restored position can be a few points off, so settle it the same way as after a drag.
     func scheduleSnap(_ kind: WidgetKind) {
         snapWork[kind]?.cancel()
         let work = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, let w = self.windows[kind] else { return }
                 if NSEvent.pressedMouseButtons != 0 { self.scheduleSnap(kind); return }   // still dragging
-                let sys = self.systemWidgets()
-                let ox = sys.map(\.rect.minX).min() ?? 8, oy = sys.map(\.rect.minY).min() ?? 41
-                let r = self.cgRect(w)
-                var sx = ox + ((r.minX - ox) / self.cell).rounded() * self.cell
-                var sy = oy + ((r.minY - oy) / self.cell).rounded() * self.cell
-                // macOS sometimes keeps its own widgets a few points off the grid: line up with a
-                // system widget in the same row or column rather than sit a few points out of step.
-                for o in sys.map(\.rect) {
-                    if abs(o.minY - sy) <= 8, o.maxX <= sx + 8 || o.minX >= sx + r.width - 8 { sy = o.minY }
-                    if abs(o.minX - sx) <= 8, o.maxY <= sy + 8 || o.minY >= sy + r.height - 8 { sx = o.minX }
-                }
-                if abs(sx - r.minX) > 0.5 || abs(sy - r.minY) > 0.5 { self.setTopLeft(kind, sx, sy) }
+                let r = self.cgRect(w), t = self.snapTarget(kind, r)
+                if abs(t.minX - r.minX) > 0.5 || abs(t.minY - r.minY) > 0.5 { self.setTopLeft(kind, t.minX, t.minY) }
             }
         }
         snapWork[kind] = work

@@ -12,7 +12,8 @@ Desktop widgets for macOS that sit right alongside the system widgets (Clock, We
 | **Footprints** | The places you have been, shaded in blue on a world map, with the number of countries, provinces / states and cities; click it for a full map you can pan and zoom, your cities grouped by country and province, and a search box to add more |
 
 - Cards live on the desktop-widget layer: above the wallpaper, below app windows, on every Space.
-- Drag a card anywhere and it snaps to the macOS widget grid; positions are remembered.
+- Drag a card anywhere: an outline shows where it will snap to (the macOS widget grid, or lined up with the edge of another card, a system widget or the screen, never overlapping), and it slides into place when you let go; positions are remembered.
+- Like the system widgets, cards are full colour while the desktop is in front and turn into see-through, monochrome glass while another app is.
 - Rings turn orange at 70% and red at 90%.
 - A menu bar item (`✳︎ 12%`) gives a detailed Claude panel and show/hide switches for each widget.
 
@@ -33,7 +34,7 @@ To start it at login: **System Settings → General → Login Items → +** and 
 
 ## Using it
 
-- **Move**: drag a card; it snaps to the widget grid.
+- **Move**: drag a card; it snaps to the widget grid or to the edges of other cards.
 - **Claude**: if the Claude Code CLI gets signed out, the card shows a **Sign in** button. It runs `claude auth login`, which opens the sign-in page in your browser; approve there and the card reloads.
 - **Recent Files**: click to select, double-click to open. Return, or a click on the file that is already selected, renames it in place (the extension is kept; Esc cancels); Return twice in a row opens it. After a click, ↑/↓ move the selection, ←/→ switch between the PowerPoint and PDF columns, Esc clears. ⌥⌘C copies the selected file's path. Right-click a row for Open / Show in Finder / Copy path.
 - **Folder Tree**: right-click → **Choose folder…** to pick the folder. Click a folder to branch it out (click again to fold it), double-click anything to open it. Long columns scroll. Click an item and press Return to rename it in place, as in Finder (Esc cancels). ⌥⌘C copies the selected item's path. The arrow keys move the selection: ↑/↓ within a column, → into a folder, ← back out. Deeper than two levels, the tree slides right and a back button appears in the corner.
@@ -99,7 +100,7 @@ cd MacBook-Desktop-Widget
 | File | Contents |
 |---|---|
 | `Sources/App.swift` | App entry point and menu bar item |
-| `Sources/Widgets.swift` | Shared widget window, drag / click / keyboard handling, placement and grid snapping |
+| `Sources/Widgets.swift` | Shared widget window, drag / click / keyboard handling, placement, snapping while dragging, and the see-through style |
 | `Sources/Claude.swift` | Claude usage and session data, Claude card and menu bar panel |
 | `Sources/RecentFiles.swift` | Recent PowerPoint / PDF data and card |
 

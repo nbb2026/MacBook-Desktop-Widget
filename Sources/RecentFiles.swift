@@ -19,13 +19,17 @@ struct RecentFile: Identifiable, Equatable {
 @MainActor
 final class FileStore: ObservableObject {
     static let shared = FileStore()
-    nonisolated static let maxRows = 7
+    nonisolated static let maxRows = 20      // files kept per column
+    static let rowHeight: CGFloat = 39
+    static let rowsShown = 7                 // rows in view; the rest scroll
     nonisolated static let pptExtensions: Set<String> = ["ppt", "pptx", "pptm", "pps", "ppsx", "ppsm", "pot", "potx", "potm"]
 
     @Published var decks: [RecentFile] = []
     @Published var pdfs: [RecentFile] = []
     @Published var selected: String?
-    var rowFrames: [String: CGRect] = [:]     // row frames in the hosting view, for click handling
+    var rowFrames: [String: CGRect] = [:]     // row frames in the hosting view, for click handling;
+                                              // "col.0" / "col.1" are the visible parts of the two lists
+    @Published var scroll: [CGFloat] = [0, 0] // per column, in points from the top
 
     /// Columns left to right, for keyboard navigation.
     var columns: [[String]] { [decks.map(\.id), pdfs.map(\.id)] }
@@ -135,6 +139,40 @@ final class FileStore: ObservableObject {
         return true
     }
 
+    // MARK: Scrolling
+
+    func maxScroll(_ col: Int) -> CGFloat {
+        max(0, CGFloat(columns[col].count - Self.rowsShown) * Self.rowHeight)
+    }
+
+    func offset(_ col: Int) -> CGFloat { min(max(0, scroll[col]), maxScroll(col)) }
+
+    /// Scroll wheel / trackpad over a column (`p` in card-window coordinates, top-left origin).
+    func scrollBy(_ dy: CGFloat, at p: CGPoint) {
+        guard let col = (0..<2).first(where: { rowFrames["col.\($0)"]?.contains(p) == true }) else { return }
+        let new = min(max(0, offset(col) - dy), maxScroll(col))
+        if new != scroll[col] { scroll[col] = new }
+    }
+
+    /// The file under a click, if its row is in view.
+    func hit(_ p: CGPoint) -> String? {
+        guard (0..<2).contains(where: { rowFrames["col.\($0)"]?.contains(p) == true }) else { return nil }
+        return rowFrames.first { !$0.key.hasPrefix("col.") && $0.value.contains(p) }?.key
+    }
+
+    /// Scroll so the file's row is fully in view. True if it already was.
+    @discardableResult
+    func reveal(_ id: String) -> Bool {
+        guard let col = columns.firstIndex(where: { $0.contains(id) }), let i = columns[col].firstIndex(of: id) else { return true }
+        let h = Self.rowHeight, top = CGFloat(i) * h, shown = CGFloat(Self.rowsShown) * h
+        var o = offset(col)
+        if top < o { o = top }
+        if top + h > o + shown { o = top + h - shown }
+        guard o != scroll[col] else { return true }
+        scroll[col] = o
+        return false
+    }
+
     // MARK: Keyboard
 
     enum Move { case up, down, left, right }
@@ -149,6 +187,7 @@ final class FileStore: ObservableObject {
         } else {
             col = cols.firstIndex(where: { !$0.isEmpty }) ?? 0
             selected = move == .up ? cols[col].last : cols[col].first
+            if let s = selected { reveal(s) }
             return
         }
         switch move {
@@ -160,6 +199,7 @@ final class FileStore: ObservableObject {
             col = other; row = min(row, cols[col].count - 1)
         }
         selected = cols[col][row]
+        reveal(cols[col][row])
     }
 }
 
@@ -219,6 +259,7 @@ struct FileRow: View {
 }
 
 struct FileColumn: View {
+    let index: Int          // 0 PowerPoint, 1 PDF
     let title: String
     let symbol: String
     let tint: Color
@@ -226,8 +267,11 @@ struct FileColumn: View {
     let selected: String?
     let now: Date
     let empty: String
+    let offset: CGFloat
+    let maxOffset: CGFloat
 
     var body: some View {
+        let rowH = FileStore.rowHeight, shown = CGFloat(FileStore.rowsShown) * rowH
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 5) {
                 Image(systemName: symbol).foregroundStyle(tint)
@@ -237,14 +281,34 @@ struct FileColumn: View {
             if files.isEmpty {
                 Text(empty).font(.system(size: 11)).foregroundStyle(.secondary).padding(.top, 2)
             }
-            ForEach(files) { FileRow(file: $0, selected: selected == $0.id, now: now) }
-            Spacer(minLength: 0)
+            ZStack(alignment: .topTrailing) {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(files) { FileRow(file: $0, selected: selected == $0.id, now: now).frame(height: rowH) }
+                }
+                .padding(.trailing, maxOffset > 0 ? 7 : 0)
+                .offset(y: -offset)
+                .frame(height: shown, alignment: .top)
+                if maxOffset > 0 {   // scrollbar: a track with a thumb sized to the part in view
+                    let thumb = max(18, shown * shown / (CGFloat(files.count) * rowH))
+                    Capsule().fill(Color.primary.opacity(0.07)).frame(width: 3, height: shown)
+                    Capsule().fill(Color.primary.opacity(0.35)).frame(width: 3, height: thumb)
+                        .offset(y: (shown - thumb) * offset / maxOffset)
+                }
+            }
+            .frame(height: shown, alignment: .top)
+            .padding(.horizontal, 6)   // room for the selection highlight, which reaches 6pt past the row
+            .clipped()
+            .padding(.horizontal, -6)
+            .background(GeometryReader { g in
+                Color.clear.preference(key: RowFramesKey.self, value: ["col.\(index)": g.frame(in: .global)])
+            })
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 }
 
 // Two grid cells each way: 344×344, inset 8pt in a 360×360 window (as wide as the Genshin card).
+// Each column keeps 20 files, shows 7 and scrolls with the wheel / trackpad.
 struct RecentFilesWidgetView: View {
     @ObservedObject var store: FileStore
 
@@ -260,15 +324,17 @@ struct RecentFilesWidgetView: View {
                 .font(.system(size: 14, weight: .bold))
 
                 HStack(alignment: .top, spacing: 9) {
-                    FileColumn(title: "PowerPoint", symbol: "rectangle.on.rectangle.angled.fill",
+                    FileColumn(index: 0, title: "PowerPoint", symbol: "rectangle.on.rectangle.angled.fill",
                                tint: Color(red: 0.77, green: 0.24, blue: 0.13),
                                files: store.decks, selected: store.selected, now: ctx.date,
-                               empty: "No recent presentations")
+                               empty: "No recent presentations",
+                               offset: store.offset(0), maxOffset: store.maxScroll(0))
                     Rectangle().fill(Color.primary.opacity(0.08)).frame(width: 1)
-                    FileColumn(title: "PDF", symbol: "doc.richtext.fill",
+                    FileColumn(index: 1, title: "PDF", symbol: "doc.richtext.fill",
                                tint: Color(red: 0.86, green: 0.20, blue: 0.18),
                                files: store.pdfs, selected: store.selected, now: ctx.date,
-                               empty: "No recent PDFs")
+                               empty: "No recent PDFs",
+                               offset: store.offset(1), maxOffset: store.maxScroll(1))
                 }
             }
             .padding(14)

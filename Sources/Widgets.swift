@@ -206,7 +206,7 @@ final class WidgetHostingView: NSHostingView<AnyView>, NSTextFieldDelegate {
                 let clicks = event.clickCount
                 MainActor.assumeIsolated {
                     let store = FileStore.shared
-                    let hit = store.rowFrames.first(where: { $0.value.contains(p) })?.key
+                    let hit = store.hit(p)
                     let was = store.selected
                     store.selected = hit
                     guard let hit else { return }
@@ -254,6 +254,14 @@ final class WidgetHostingView: NSHostingView<AnyView>, NSTextFieldDelegate {
             MainActor.assumeIsolated { Store.shared.scrollSessions(by: dy) }
             return
         }
+        if kind == .powerpoint {   // each column scrolls on its own
+            guard renameField == nil else { return }
+            var p = convert(event.locationInWindow, from: nil)
+            if !isFlipped { p.y = bounds.height - p.y }
+            let dy = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * FileStore.rowHeight
+            MainActor.assumeIsolated { FileStore.shared.scrollBy(dy, at: p) }
+            return
+        }
         guard kind == .tree, renameField == nil else { super.scrollWheel(with: event); return }
         var p = convert(event.locationInWindow, from: nil)
         if !isFlipped { p.y = bounds.height - p.y }
@@ -280,8 +288,12 @@ final class WidgetHostingView: NSHostingView<AnyView>, NSTextFieldDelegate {
     private func beginFileRename() {
         MainActor.assumeIsolated {
             let store = FileStore.shared
-            guard renameField == nil, let id = store.selected, let row = store.rowFrames[id],
-                  let file = (store.decks + store.pdfs).first(where: { $0.id == id }) else { return }
+            guard renameField == nil, let id = store.selected else { return }
+            if !store.reveal(id) {   // scrolled out of view: bring it in, then rename once the rows have moved
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in self?.beginFileRename() }
+                return
+            }
+            guard let row = store.rowFrames[id], let file = (store.decks + store.pdfs).first(where: { $0.id == id }) else { return }
             let frame = NSRect(x: row.minX + 31, y: row.minY + 1, width: row.width - 31 - 4, height: 20)
             showRenameField(frame: frame, text: file.name, select: (file.name as NSString).length, size: 12,
                             commit: { text in MainActor.assumeIsolated { FileStore.shared.rename(id, to: text) } },

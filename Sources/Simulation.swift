@@ -1,10 +1,11 @@
-// Simulation widget: progress of a batch of Monte-Carlo runs on a Windows PC, read over ssh.
-// It expects this layout in the project folder: a launcher log `_remote\run_*.log` with lines such as
-// "java <run> started", "python <run> done in 12.3 min", "pause until <time>", "resume", "all done";
-// finished runs in `results\<job>\java_v4\V4\*.map` and `results\<job>\python_v5\maps\*.json` or `results\<job>\maps\*.json`;
-// the Java run's own progress lines ("<run> step 582/50000 ... t=60s") in `java_v4\<run>.out`.
-// Java and Python may belong to different jobs: each engine reads the results folder it wrote to last, and its
-// number of runs from `batches\<that folder's name>.json` (Java: from the launcher's "java 5/12" lines first).
+// Simulation widget: progress of simulation jobs on a Windows PC, read over ssh: Monte-Carlo runs of the Python
+// program and micromagnetic runs of mumax3.
+// It expects this layout in the project folder: launcher logs `_remote\run_*.log` with lines such as
+// "python <run> started", "mumax <run> done in 12.3 min", "mumax 3/12", "pause until <time>", "resume", "all done";
+// finished Python runs in `results\<job>\maps\*.json` (or `results\<job>\python_v5\maps\*.json`), their number
+// from `batches\<job>.json`. Python counts the results folder written last. Mumax is read from the newest log that
+// has mumax lines: runs done = its "done in" lines since the last "start", runs in all = its "mumax n/N" lines;
+// a run is going while a mumax3 process exists.
 // Settings (UserDefaults): `sim.root` = the project folder on the PC (required, ASCII path, written with forward slashes: D:/my project),
 // `sim.host` = ssh alias (default: the Genshin card's host, else "winpc").
 
@@ -18,7 +19,7 @@ struct SimEngine {
     var run: String?            // the run in progress
     var started: Date?          // PC clock
     var perRun: Double?         // seconds one run takes (measured)
-    var step: Int?              // Java only: step reached, of `steps`
+    var step: Int?              // step reached, of `steps`, where a run reports it
     var steps: Int?
     var stepTime: Double?       // seconds the run needed to reach `step`
 }
@@ -30,11 +31,13 @@ struct SimStatus {
     var pcNow = Date.distantPast       // PC clock at the fetch
     var batch = ""
     var total = 0
-    var java = SimEngine()
+    var mumax = SimEngine()
     var python = SimEngine()
     var pausedUntil: Date?
     var gpu: Int?               // load in percent, whole PC
     var cpu: Int?
+    var gpuTemp: Int?           // °C: nvidia-smi
+    var cpuTemp: Int?           // °C: LibreHardwareMonitor's local web server (CPU Package), its WMI, or a Windows thermal zone
 
     /// PC clock now, carried forward from the last fetch.
     func pcTime(_ now: Date) -> Date { pcNow.addingTimeInterval(now.timeIntervalSince(fetched)) }
@@ -73,7 +76,7 @@ struct SimStatus {
     /// When everything should be finished (Mac clock). Counts a daily pause of the launcher (06:00-08:00) roughly.
     func eta(_ now: Date) -> Date? {
         guard state == .running || state == .paused else { return nil }
-        let parts = [remaining(java, now), remaining(python, now)].compactMap { $0 }
+        let parts = [remaining(python, now), remaining(mumax, now)].compactMap { $0 }
         guard var rem = parts.max(), rem > 0 else { return nil }
         let cal = Calendar.current
         var t = now
@@ -106,21 +109,14 @@ final class SimStore: ObservableObject {
     $r='__ROOT__'
     $o=[ordered]@{now=(Get-Date -Format s); ok=(Test-Path $r)}
     $rd=@(Get-ChildItem "$r\results" -Directory)
-    $lf=Get-ChildItem "$r\_remote\run_*.log" | Where-Object {Select-String -Path $_.FullName -Pattern ' java \S+ started' -Quiet} | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    $lf=Get-ChildItem "$r\_remote\run_*.log" | Where-Object {-not (Select-String -Path $_.FullName -Pattern ' mumax | java ' -Quiet)} | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if($lf){$o.log=@(Get-Content $lf.FullName -Tail 120 | ForEach-Object {"$_"})}
-    $jr=$rd | Where-Object {Test-Path "$($_.FullName)\java_v4\V4"} | Sort-Object {(Get-Item "$($_.FullName)\java_v4\V4").LastWriteTime} -Descending | Select-Object -First 1
-    if($jr){
-      $o.batch=$jr.Name
-      $o.jdone=@(Get-ChildItem "$($jr.FullName)\java_v4\V4\*.map" | Where-Object {$_.Name -notmatch '_avg\.map$'}).Count
-      $jo=Get-ChildItem "$($jr.FullName)\java_v4\*.out" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-      if($jo){$o.jline="$(Get-Content $jo.FullName -Tail 1)"}
-      $jb="$r\batches\$($jr.Name).json"
-      if(Test-Path $jb){$o.jtotal=@((Get-Content $jb -Raw | ConvertFrom-Json).runs).Count}
-    }
+    $mf=Get-ChildItem "$r\_remote\run_*.log" | Where-Object {Select-String -Path $_.FullName -Pattern ' mumax ' -Quiet} | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if($mf){$o.mlog=@(Get-Content $mf.FullName -Tail 400 | ForEach-Object {"$_"})}
     $pm=@(foreach($x in $rd){foreach($m in "$($x.FullName)\maps","$($x.FullName)\python_v5\maps"){if(Test-Path $m){Get-Item $m}}}) | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if($pm){
       $pd=$pm.Parent; if($pd.Name -eq 'python_v5'){$pd=$pd.Parent}
-      $o.pbatch=$pd.Name
+      $o.batch=$pd.Name
       $o.pdone=@(Get-ChildItem "$($pm.FullName)\*.json").Count
       $pb="$r\batches\$($pd.Name).json"
       if(Test-Path $pb){$o.ptotal=@((Get-Content $pb -Raw | ConvertFrom-Json).runs).Count}
@@ -129,9 +125,15 @@ final class SimStore: ObservableObject {
     if($b){$o.total=@((Get-Content $b.FullName -Raw | ConvertFrom-Json).runs).Count}
     $pp=Get-CimInstance Win32_Process | Where-Object {$_.CommandLine -match 'run_kmap_batch'} | Sort-Object CreationDate | Select-Object -First 1
     if($pp){$o.pstart=$pp.CreationDate.ToString('s')}
-    $o.procs=@(Get-CimInstance Win32_Process | Where-Object {$_.CommandLine -match 'RunV4|run_kmap_batch'} | ForEach-Object {($_.Name -replace '\.exe$','')+'|'+$_.CreationDate.ToString('s')})
-    $g=& nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>$null | Select-Object -First 1
-    if($g){$o.gpu="$g".Trim()}
+    $o.procs=@(Get-CimInstance Win32_Process | Where-Object {$_.Name -match '^mumax3' -or $_.CommandLine -match 'run_kmap_batch'} | ForEach-Object {($_.Name -replace '\.exe$','')+'|'+$_.CreationDate.ToString('s')})
+    $g=& nvidia-smi --query-gpu=utilization.gpu,temperature.gpu --format=csv,noheader,nounits 2>$null | Select-Object -First 1
+    if($g){$gp="$g".Split(','); $o.gpu=$gp[0].Trim(); if($gp.Count -gt 1){$o.gput=$gp[1].Trim()}}
+    $lj=Invoke-RestMethod -UseBasicParsing 'http://127.0.0.1:8085/data.json' -TimeoutSec 3
+    if($lj){$ct=@{}; $q=[Collections.Queue]::new(); $q.Enqueue($lj); while($q.Count){$n=$q.Dequeue(); foreach($c in $n.Children){$q.Enqueue($c); if($c.SensorId -match 'cpu/\d+/temperature' -and "$($c.Value)" -match '^[\d.,]+'){$ct[$c.Text]=[double]($matches[0] -replace ',','.')}}}
+      foreach($k in 'CPU Package','Core (Tctl/Tdie)','Core Max'){if($ct.ContainsKey($k)){$o.cput=[int]$ct[$k]; break}}}
+    if($o.cput -eq $null){$ct=foreach($ns in 'root/LibreHardwareMonitor','root/OpenHardwareMonitor'){Get-CimInstance -Namespace $ns -ClassName Sensor | Where-Object {$_.SensorType -eq 'Temperature' -and $_.Identifier -match 'cpu'}}
+      if($ct){$cp=@($ct | Where-Object {$_.Name -match 'Package|Max|Tctl'}); if(-not $cp){$cp=$ct}; $o.cput=[int](($cp | Measure-Object Value -Maximum).Maximum)}}
+    if($o.cput -eq $null){$z=(Get-CimInstance Win32_PerfFormattedData_Counters_ThermalZoneInformation | Measure-Object HighPrecisionTemperature -Maximum).Maximum; if($z -gt 2732){$o.cput=[int]($z/10-273.15)}}
     $c=(Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'").PercentProcessorTime
     if($c -ne $null){$o.cpu=[int]$c}
     'SIM-JSON:'+($o | ConvertTo-Json -Compress)
@@ -214,57 +216,61 @@ final class SimStore: ObservableObject {
         s.pcNow = (o["now"] as? String).flatMap(f.date(from:)) ?? fetched
         s.batch = o["batch"] as? String ?? ""
         s.total = o["total"] as? Int ?? 0
-        var javaLogTotal: Int?
-        s.java.done = o["jdone"] as? Int ?? 0
         s.python.done = o["pdone"] as? Int ?? 0
         s.gpu = (o["gpu"] as? String).flatMap { Int($0) }
         s.cpu = o["cpu"] as? Int
+        s.gpuTemp = (o["gput"] as? String).flatMap { Int($0) }
+        s.cpuTemp = o["cput"] as? Int
 
-        // The launcher's log: what is running, how long runs took, pauses, the end.
+        // The launchers' logs: what is running, how long runs took, pauses, the end.
         var finished = false
+        var mumaxLogTotal: Int?
         func word(_ msg: String, _ i: Int) -> String? { let w = msg.split(separator: " "); return i < w.count ? String(w[i]) : nil }
-        for line in o["log"] as? [String] ?? [] {
-            guard let space = line.firstIndex(of: " "), let at = f.date(from: String(line[..<space])) else { continue }
-            let msg = String(line[line.index(after: space)...])
-            for (kind, key) in [("java", \SimStatus.java), ("python", \SimStatus.python)] where msg.hasPrefix(kind + " ") {
-                if msg.hasSuffix(" started") { s[keyPath: key].run = word(msg, 1); s[keyPath: key].started = at }
-                else {
-                    s[keyPath: key].run = nil
-                    if let r = msg.range(of: " done in "), let m = Double(msg[r.upperBound...].split(separator: " ").first ?? "") {
-                        s[keyPath: key].perRun = max(s[keyPath: key].perRun ?? 0, m * 60)
+        func read(_ lines: [String], _ kind: String, _ key: WritableKeyPath<SimStatus, SimEngine>, count: Bool) {
+            for line in lines {
+                guard let space = line.firstIndex(of: " "), let at = f.date(from: String(line[..<space])) else { continue }
+                let msg = String(line[line.index(after: space)...])
+                if msg.hasPrefix(kind + " ") {
+                    if msg.hasSuffix(" started") { s[keyPath: key].run = word(msg, 1); s[keyPath: key].started = at }
+                    else {
+                        s[keyPath: key].run = nil
+                        if let r = msg.range(of: " done in "), let m = Double(msg[r.upperBound...].split(separator: " ").first ?? "") {
+                            s[keyPath: key].perRun = max(s[keyPath: key].perRun ?? 0, m * 60)
+                            if count { s[keyPath: key].done += 1 }
+                        }
                     }
                 }
-            }
-            if msg.hasPrefix("pause until "), let w = word(msg, 2) { s.pausedUntil = f.date(from: w); s.java.run = nil; s.python.run = nil }
-            if msg.hasPrefix("resume") { s.pausedUntil = nil }
-            if msg.hasPrefix("stop ") { s.java.run = nil; s.python.run = nil }
-            if msg.contains("all done") { finished = true } else if msg.hasPrefix("start") || msg.hasPrefix("night start") { finished = false }
-            if let r = msg.range(of: #"java (\d+)/(\d+)"#, options: .regularExpression) {
-                javaLogTotal = Int(msg[r].split(separator: "/").last ?? "")
+                if msg.hasPrefix("pause until "), let w = word(msg, 2) { s.pausedUntil = f.date(from: w); s[keyPath: key].run = nil }
+                if msg.hasPrefix("resume") { s.pausedUntil = nil }
+                if msg.hasPrefix("stop ") { s[keyPath: key].run = nil }
+                if msg.contains("all done") { finished = true }
+                else if msg.hasPrefix("start") || msg.hasPrefix("night start") { finished = false; if count { s[keyPath: key].done = 0 } }
+                if count, let r = msg.range(of: #"mumax (\d+)/(\d+)"#, options: .regularExpression) {
+                    mumaxLogTotal = Int(msg[r].split(separator: "/").last ?? "")
+                }
             }
         }
+        read(o["log"] as? [String] ?? [], "python", \.python, count: false)
+        let pythonFinished = finished
+        finished = false
+        read(o["mlog"] as? [String] ?? [], "mumax", \.mumax, count: true)
+        let mumaxFinished = finished
         let procs = (o["procs"] as? [String] ?? []).map { $0.split(separator: "|").first.map(String.init) ?? "" }
-        s.java.running = procs.contains { $0.hasPrefix("java") }
+        s.mumax.running = procs.contains { $0.hasPrefix("mumax3") }
         s.python.running = procs.contains { $0.hasPrefix("python") }
-        if !s.java.running { s.java.run = nil }
+        if !s.mumax.running { s.mumax.run = nil }
         if !s.python.running { s.python.run = nil }
-        s.java.total = javaLogTotal ?? o["jtotal"] as? Int ?? s.total
+        s.mumax.total = mumaxLogTotal ?? 0
         s.python.total = o["ptotal"] as? Int ?? s.total
         // The batch program finishes maps in groups and logs no single run: measure a run from the maps finished since it started.
         if s.python.running, s.python.run == nil, s.python.done > 0, let t0 = (o["pstart"] as? String).flatMap(f.date(from:)) {
             s.python.perRun = max(1, s.pcNow.timeIntervalSince(t0)) / Double(s.python.done)
         }
 
-        // Java's own progress line: "<run> step 582/50000 T=0.49 t=60s".
-        if s.java.running, let line = o["jline"] as? String, let run = s.java.run, line.hasPrefix(run + " "),
-           let r = line.range(of: #"step \d+/\d+"#, options: .regularExpression) {
-            let nums = line[r].dropFirst(5).split(separator: "/").compactMap { Int($0) }
-            if nums.count == 2 { s.java.step = nums[0]; s.java.steps = nums[1] }
-            if let t = line.range(of: #"t=\d+s"#, options: .regularExpression) { s.java.stepTime = Double(line[t].dropFirst(2).dropLast()) }
-        }
-
-        if s.java.running || s.python.running { s.state = .running }
-        else if finished || (s.java.total > 0 && s.python.total > 0 && s.java.done >= s.java.total && s.python.done >= s.python.total) { s.state = .done }
+        let pythonDone = pythonFinished || (s.python.total > 0 && s.python.done >= s.python.total)
+        let mumaxDone = s.mumax.total == 0 || mumaxFinished || s.mumax.done >= s.mumax.total
+        if s.mumax.running || s.python.running { s.state = .running }
+        else if pythonDone && mumaxDone { s.state = .done }
         else if let until = s.pausedUntil, until > s.pcNow { s.state = .paused }
         else { s.state = .stopped }
         return s
@@ -321,7 +327,7 @@ struct SimulationWidgetView: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 5) {
                     Image(systemName: "atom").foregroundStyle(Color(red: 0.85, green: 0.47, blue: 0.34))
-                    Text("Monte Carlo").font(.system(size: 14, weight: .bold))
+                    Text("Simulation").font(.system(size: 14, weight: .bold))
                     RefreshChip(busy: store.busy).padding(.leading, 3)
                     Spacer()
                     if store.busy {
@@ -340,13 +346,13 @@ struct SimulationWidgetView: View {
                 } else {
                     Spacer(minLength: 4)
                     HStack(alignment: .top, spacing: 2) {
-                        SimRing(title: "Java", sub: runs(s.java, s), fraction: s.java.total > 0 ? s.fraction(s.java, now) : nil,
-                                color: s.java.running ? .green : .gray)
                         SimRing(title: "Python", sub: runs(s.python, s), fraction: s.python.total > 0 ? s.fraction(s.python, now) : nil,
                                 color: s.python.running ? .green : .gray)
-                        SimRing(title: "CPU", sub: "load", fraction: s.state == .running ? s.cpu.map { Double($0) / 100 } : nil,
+                        SimRing(title: "Mumax", sub: s.mumax.total > 0 || s.mumax.running ? runs(s.mumax, s) : "no job",
+                                fraction: s.mumax.total > 0 ? s.fraction(s.mumax, now) : nil, color: s.mumax.running ? .green : .gray)
+                        SimRing(title: "CPU", sub: load(s.cpuTemp), fraction: s.state == .running ? s.cpu.map { Double($0) / 100 } : nil,
                                 color: .blue)
-                        SimRing(title: "GPU", sub: "load", fraction: s.state == .running ? s.gpu.map { Double($0) / 100 } : nil,
+                        SimRing(title: "GPU", sub: load(s.gpuTemp), fraction: s.state == .running ? s.gpu.map { Double($0) / 100 } : nil,
                                 color: .blue)
                     }
                     Spacer(minLength: 4)
@@ -392,6 +398,9 @@ struct SimulationWidgetView: View {
         }
     }
 
+    /// Second line under the CPU / GPU ring: the ring is the load; the temperature follows when the PC reports it.
+    func load(_ temp: Int?) -> String { temp.map { "load · \($0) °C" } ?? "load" }
+
     /// Second line under an engine's ring: runs finished of the job's total.
     func runs(_ e: SimEngine, _ s: SimStatus) -> String {
         if e.total > 0, e.done >= e.total { return "finished" }
@@ -402,9 +411,6 @@ struct SimulationWidgetView: View {
         var parts: [String] = []
         if let eta = s.eta(now) { parts.append("Done ~ " + dayTime(eta, now)) }
         else if s.state == .running { parts.append("Estimating the finish time…") }
-        if s.java.running, let run = s.java.run, let step = s.java.step, let n = s.java.steps {
-            parts.append("\(run) at \(Int(Double(step) / Double(max(n, 1)) * 100))%")
-        }
         let age = now.timeIntervalSince(s.fetched)
         if s.fetched != .distantPast, age > 600 { parts.append("updated " + SimText.span(age) + " ago") }
         if parts.isEmpty { parts.append(s.batch) }

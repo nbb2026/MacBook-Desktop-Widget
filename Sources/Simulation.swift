@@ -148,9 +148,9 @@ final class SimStore: ObservableObject {
         refresh()
     }
 
-    // Every minute while runs are going, every 5 minutes otherwise.
+    // Every minute: the CPU and GPU rings show live load and temperature even with no runs.
     private func tick() {
-        let interval: TimeInterval = status.state == .running ? 60 : 300
+        let interval: TimeInterval = 60
         if Date().timeIntervalSince(lastTry) >= interval { refresh() }
     }
 
@@ -350,9 +350,9 @@ struct SimulationWidgetView: View {
                                 color: s.python.running ? .green : .gray)
                         SimRing(title: "Mumax", sub: s.mumax.total > 0 || s.mumax.running ? runs(s.mumax, s) : "no job",
                                 fraction: s.mumax.total > 0 ? s.fraction(s.mumax, now) : nil, color: s.mumax.running ? .green : .gray)
-                        SimRing(title: "CPU", sub: load(s.cpuTemp), fraction: s.state == .running ? s.cpu.map { Double($0) / 100 } : nil,
+                        SimRing(title: "CPU", sub: load(s.cpuTemp), fraction: s.cpu.map { Double($0) / 100 },
                                 color: .blue)
-                        SimRing(title: "GPU", sub: load(s.gpuTemp), fraction: s.state == .running ? s.gpu.map { Double($0) / 100 } : nil,
+                        SimRing(title: "GPU", sub: load(s.gpuTemp), fraction: s.gpu.map { Double($0) / 100 },
                                 color: .blue)
                     }
                     Spacer(minLength: 4)
